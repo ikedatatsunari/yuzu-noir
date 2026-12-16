@@ -34,6 +34,9 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '22'
+      - name: Build v0.44 candidate for tests (no publish)
+        if: ${{ inputs.target != 'published' }}
+        run: python3 tools/apply_v044.py index.html
       - name: Install pinned Playwright
         run: |
           npm install --prefix "$RUNNER_TEMP/noir-qa" --no-save --no-package-lock --ignore-scripts --no-audit --no-fund playwright@1.56.1
@@ -143,6 +146,7 @@ jobs:
               assert(await page.evaluate(()=>window.noirDebug.valid()));
               const step=await page.evaluate(()=>window.noirDebug.getState().steps);
               if(picks===0){
+                if(mobile){const reachable=await page.locator('#observeCard').evaluate(el=>{el.scrollIntoView({block:'nearest'});const r=el.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return el===hit||el.contains(hit);});assert(reachable,'observation button occluded');record('mobile observation hit target');}
                 for(let n=0;n<3;n++){await page.locator('#observeCard').click();observations++;}
                 assert((await page.locator('#tellHint').textContent()).trim().length>0,'observation missing');
               }
