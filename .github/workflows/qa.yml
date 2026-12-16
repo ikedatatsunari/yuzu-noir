@@ -15,7 +15,7 @@ permissions:
   contents: read
 concurrency:
   group: noir-browser-qa-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   browser-qa:
     runs-on: ubuntu-24.04
@@ -175,7 +175,22 @@ jobs:
                 for(let n=0;n<3;n++){await page.locator('#observeCard').click();observations++;}
                 assert((await page.locator('#tellHint').textContent()).trim().length>0,'observation missing');
               }
+              if(cpu && picks===0){
+                await page.evaluate(()=>{window.__qaOriginalRAF=window.requestAnimationFrame;window.requestAnimationFrame=()=>0;});
+              }
               await page.locator('#choices button:not([disabled])').first().click();
+              if(cpu && picks===0){
+                await page.waitForFunction(()=>!window.noirDebug.getFlight(),{},{timeout:10000,polling:100});
+                assert(await page.evaluate(()=>window.noirDebug.valid()));
+                record('flight completes with new animation frames suppressed');
+                await page.evaluate(()=>{window.requestAnimationFrame=window.__qaOriginalRAF;});
+                // A suppressed rAF chain cannot be restarted by restoring the API alone.
+                // Reload the persisted match, then resume normal rendering.
+                await page.reload({waitUntil:'domcontentloaded',timeout:90000});
+                await page.waitForFunction(()=>typeof window.noirDebug?.valid==='function');
+                await page.locator('#resume').click();
+                assert(await page.evaluate(()=>window.noirDebug.valid()));
+              }
               await page.waitForFunction(step=>window.noirDebug.getState().steps>step,step,{timeout:45000,polling:250});
               picks++;
               turns=await page.evaluate(()=>window.noirDebug.getState().steps);
