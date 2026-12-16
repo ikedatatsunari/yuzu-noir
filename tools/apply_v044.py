@@ -40,9 +40,22 @@ replace('if(uSurface>.5){rough=', 'if(uSurface>.5&&uEconomy<.5){rough=')
 replace('for(int j=0;j<2;j++){vec3 lp=', 'if(uEconomy<.5){for(int j=0;j<2;j++){vec3 lp=')
 replace('rough,uMetal);col=clamp((col*(2.51', 'rough,uMetal);}else{col+=base*(.08+.035*uFire);}col=clamp((col*(2.51')
 replace("this.uni(p,'uShadowOn','uniform1f',shadows?1:0);", "this.uni(p,'uShadowOn','uniform1f',shadows?1:0);this.uni(p,'uEconomy','uniform1f',this.quality==='low'?1:0);")
+# CPU pose cache: if the cache is full of idle poses, the newly inserted
+# non-idle pose used to be selected as its own eviction victim. Keep it alive.
+replace("const victim=[...o.poseCache.keys()].find(k=>!k.startsWith('idle:'))??o.poseCache.keys().next().value;o.poseCache.delete(victim);", "const victim=[...o.poseCache.keys()].find(k=>k!==key&&!k.startsWith('idle:'))??[...o.poseCache.keys()].find(k=>k!==key);o.poseCache.delete(victim);")
 # Do not carry old resolution/quality FPS samples into new measurement.
 replace("let samples=[],last=0,lastUpdate=0,frames=0,warmStart=performance.now();function frame(t){", "let samples=[],last=0,lastUpdate=0,frames=0,warmStart=performance.now(),metricQuality=e.quality;function frame(t){if(metricQuality!==e.quality){metricQuality=e.quality;samples=[];last=0;warmStart=t;lastUpdate=t;window.noirMetrics=null;}")
 # Preserve previous game state schema and assets exactly; version labels only.
 s=s.replace('0.43.0','0.44.0')
+# Reproduce the specific cache eviction bug in JS, not a simulation of full gameplay.
+import re, subprocess, json
+def eviction_code(text):
+    return re.search(r'const victim=\[\.\.\.o\.poseCache\.keys\(\)\].*?o\.poseCache\.delete\(victim\);',text).group(0)
+case=[eviction_code(raw.decode('utf-8')),eviction_code(s)]
+subprocess.run(['node','-e', '''const assert=require('node:assert/strict');
+const [old,next]=JSON.parse(process.argv[1]);
+function test(code){const evict=new Function('o','key',code);let failures=0;
+for(let t=0;t<1000;t++){const key='draw:'+t,o={poseCache:new Map(Array.from({length:40},(_,i)=>['idle:'+i,new Float32Array(24)]))};o.poseCache.set(key,new Float32Array(24));evict(o,key);assert.equal(o.poseCache.size,40);if(!o.poseCache.get(key))failures++;}return failures;}
+const result={baseline:test(old),candidate:test(next)};console.log('pose cache regression',result);assert.equal(result.baseline,1000);assert.equal(result.candidate,0);''',json.dumps(case)],check=True)
 p.write_bytes(s.encode('utf-8'))
 print('v0.44 candidate applied:', hashlib.sha256(p.read_bytes()).hexdigest())
