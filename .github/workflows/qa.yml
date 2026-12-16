@@ -137,8 +137,16 @@ jobs:
             await page.waitForFunction(()=>document.querySelector('#start').hidden && window.noirDebug.getDeal()===false,{},{timeout:60000});
             assert(await page.evaluate(()=>window.noirDebug.valid()));
             record('daily start / deal complete');
-            await page.waitForFunction(()=>window.noirMetrics?.quality==='auto' && window.noirMetrics.samples>=11,{},{timeout:60000,polling:250});
-            report.autoQualitySample=await page.evaluate(()=>window.noirMetrics);
+            try {
+              await page.waitForFunction(()=>window.noirMetrics?.quality==='auto' && window.noirMetrics.samples>=11,{},{timeout:60000,polling:250});
+              report.autoQualitySample=await page.evaluate(()=>window.noirMetrics);
+              record('auto-quality telemetry available');
+            } catch(e) {
+              report.autoQualityFailure=String(e);
+              report.autoQualitySample=await page.evaluate(()=>window.noirMetrics||null);
+              report.checks.push({name:'auto-quality telemetry available',passed:false});
+              checkErrors();
+            }
             await page.locator('#settings').click();
             await page.locator('#quality').selectOption('low');
             await page.locator('#speed').selectOption('fast');
@@ -204,7 +212,8 @@ jobs:
             }
             report.metrics=report.metrics||await page.evaluate(()=>window.noirMetrics||null);
             checkErrors();
-            report.pass=true;
+            report.pass=!report.autoQualityFailure;
+            if(!report.pass)process.exitCode=1;
            }catch(e){report.pass=false;report.failure=String(e.stack||e);process.exitCode=1;console.error(report.failure);}
            finally{
              if(page){
