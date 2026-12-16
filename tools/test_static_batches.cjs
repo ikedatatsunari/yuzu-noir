@@ -1,0 +1,14 @@
+const fs=require('node:fs'),assert=require('node:assert/strict');
+const html=fs.readFileSync(process.argv[2],'utf8');
+const start=html.indexOf('prepareStaticInstances(dynamic){'),end=html.indexOf('register(name,vertices){',start);
+const method=html.slice(start,end);
+const mat=(p,s)=>new Float32Array([s[0],0,0,0,0,s[1],0,0,0,0,s[2],0,...p,1]);
+const prepare=new Function('model','return ({'+method+'}).prepareStaticInstances')(mat);
+const gl={ARRAY_BUFFER:1,FLOAT:2,STATIC_DRAW:3,createVertexArray:()=>({}),createBuffer:()=>({}),bindVertexArray(){},bindBuffer(){},bufferData(_,a){this.data=a},enableVertexAttribArray(){},vertexAttribPointer(){},vertexAttribDivisor(){}};
+const mesh={b:{},count:36},material={},other={};
+const obj=(m=material)=>({mesh,mat:m,p:[1,2,3],s:[2,3,4]});
+const items=Array.from({length:300},()=>obj());const moving=obj();const lone=obj(other);const hidden={...obj(),hidden:true};const bend={...obj(),bend:.5};
+const e={gl,items:[...items,moving,lone,hidden,bend]};prepare.call(e,new Set([moving]));
+assert.equal(e.staticStats.objects,300);assert.equal(e.staticStats.batches,1);assert.equal(e.staticStats.drawCallsSavedPerPass,299);assert.equal(e.staticStats.matrixBytes,19200);
+assert.equal(e.batchedObjects.has(moving),false);assert.equal(e.batchedObjects.has(lone),false);assert.equal(e.batchedObjects.has(hidden),false);assert.equal(e.batchedObjects.has(bend),false);assert.deepEqual(Array.from(gl.data.slice(0,16)),[2,0,0,0,0,3,0,0,0,0,4,0,1,2,3,1]);
+console.log(JSON.stringify(e.staticStats));
