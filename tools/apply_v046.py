@@ -46,5 +46,33 @@ sub('metricQuality=e.quality;samples=[];last=0;', 'metricQuality=e.quality;sampl
 sub('layout();updateFigures(t);updateFaces(t);updateHearth(t);let drawn=e.render(eye,at);if(drawn){', 'const updateStart=performance.now();layout();updateFigures(t);updateFaces(t);updateHearth(t);const submitStart=performance.now();let drawn=e.render(eye,at);const submitEnd=performance.now();if(drawn){if(t-warmStart>2000){updateSamples.push(submitStart-updateStart);submitSamples.push(submitEnd-submitStart);if(updateSamples.length>120){updateSamples.shift();submitSamples.shift();}}')
 sub("if(settings.quality==='auto'){if(fps<48)e.scale=Math.max(e.gl?.canvas? .55:.9,e.scale-.10);else if(fps>57)e.scale=Math.min(e.gl?1.4:1,e.scale+.05);}", "if(settings.quality==='auto'){if(e.gl){e.autoBudget=budgetStep(e.autoBudget||{scale:e.scale,economy:false,good:0,bad:0},fps,p95);e.scale=e.autoBudget.scale;}else if(fps<48)e.scale=Math.max(.9,e.scale-.10);else if(fps>57)e.scale=Math.min(1,e.scale+.05);}")
 sub('frames,shadowOK:e.shadowOK,backend:e.backend,storageOK};','frames,shadowOK:e.shadowOK,shadowActive:e.gl?!!e.shadowActive:false,backend:e.backend,storageOK,quality:e.quality,economy:!!e.effectiveEconomy,scale:e.scale,samples:samples.length,cpuUpdateMsP95:[...updateSamples].sort((a,b)=>a-b)[Math.floor(updateSamples.length*.95)]??null,cpuSubmitMsP95:[...submitSamples].sort((a,b)=>a-b)[Math.floor(submitSamples.length*.95)]??null};')
+# Separate economy shader: avoid expensive PBR branches on software WebGL.
+economy_fs = """const ECONOMY_FS=`#version 300 es
+precision highp float;
+in vec3 vP,vN;in vec2 vUV;
+uniform vec3 uColor,uEye;
+uniform float uRough,uMetal,uEmit,uTex,uFire;
+uniform sampler2D uMap;
+out vec4 frag;
+void main(){
+ vec3 base=uColor;
+ if(uTex>.5)base*=pow(texture(uMap,vUV).rgb,vec3(2.2));
+ vec3 N=normalize(vN),L=normalize(vec3(-3.,6.,2.)-vP);
+ vec3 H=normalize(L+normalize(uEye-vP));
+ float diffuse=max(dot(N,L),0.);
+ float gloss=pow(max(dot(N,H),0.),mix(40.,6.,uRough));
+ vec3 col=base*(vec3(.25,.28,.34)+diffuse*vec3(.95,.68,.42)+uEmit+.035*uFire);
+ col+=mix(vec3(.04),base,uMetal)*gloss*.65;
+ col=clamp((col*(2.51*col+.03))/(col*(2.43*col+.59)+.14),0.,1.);
+ frag=vec4(pow(col,vec3(1./2.2)),1.);
+}`;
+"""
+sub('const DS=`#version 300 es', economy_fs+'const DS=`#version 300 es')
+sub('this.program=this.compile(VS,FS);','this.program=this.compile(VS,FS);this.economyProgram=this.compile(VS,ECONOMY_FS);')
+sub('pass(this.program,false);return true;', 'pass(economy?this.economyProgram:this.program,false);return true;')
+# Preserve diagnostics even when a rendering exception terminates a frame.
+sub('function frame(t){','function frame(t){try{')
+sub('requestAnimationFrame(frame);}requestAnimationFrame(frame);', '}catch(err){window.noirFrameFailure={message:String(err),stack:err?.stack||null,frames};throw err;}requestAnimationFrame(frame);}requestAnimationFrame(frame);')
+
 s=s.replace('0.45.0','0.46.0')
 p.write_bytes(s.encode());print('v0.46 candidate',hashlib.sha256(p.read_bytes()).hexdigest())
