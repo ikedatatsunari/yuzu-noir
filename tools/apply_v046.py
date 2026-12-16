@@ -92,5 +92,12 @@ sub('function perform(i){','function finishFlight(expected){if(!expected||flight
 sub('card,paired:a.paired};const actionText=', 'card,paired:a.paired};const pendingFlight=flight;setTimeout(()=>finishFlight(pendingFlight),Math.ceil(pendingFlight.duration)+32);const actionText=')
 sub('if(t>=1){flight=null;refresh();}', 'if(t>=1){finishFlight(flight);}')
 
+# Avoid normal/roughness texture binding in the dedicated economy shader.
+# The high quality program retains all material maps and lighting.
+sub("this.uni(p,'uSurface','uniform1f',m.normalMap&&m.roughMap?1:0);g.activeTexture(g.TEXTURE2);g.bindTexture(g.TEXTURE_2D,m.normalMap||this.white);g.activeTexture(g.TEXTURE3);g.bindTexture(g.TEXTURE_2D,m.roughMap||this.white);g.activeTexture(g.TEXTURE0);", "if(!economy){this.uni(p,'uSurface','uniform1f',m.normalMap&&m.roughMap?1:0);g.activeTexture(g.TEXTURE2);g.bindTexture(g.TEXTURE_2D,m.normalMap||this.white);g.activeTexture(g.TEXTURE3);g.bindTexture(g.TEXTURE_2D,m.roughMap||this.white);g.activeTexture(g.TEXTURE0);}")
+# Record renderer identity once for diagnostics; do not infer a GPU from WebGL alone.
+sub("if(!gl)throw Error('WebGL 2 unavailable');", "if(!gl)throw Error('WebGL 2 unavailable');const dbg=gl.getExtension('WEBGL_debug_renderer_info');this.rendererInfo={renderer:gl.getParameter(dbg?dbg.UNMASKED_RENDERER_WEBGL:gl.RENDERER),vendor:gl.getParameter(dbg?dbg.UNMASKED_VENDOR_WEBGL:gl.VENDOR),unmasked:!!dbg};")
+sub('getBackend:()=>e.backend,getStaticStats:', 'getBackend:()=>e.backend,getRendererInfo:()=>e.rendererInfo||null,getStaticStats:')
+
 s=s.replace('0.45.0','0.46.0')
 p.write_bytes(s.encode());print('v0.46 candidate',hashlib.sha256(p.read_bytes()).hexdigest())
