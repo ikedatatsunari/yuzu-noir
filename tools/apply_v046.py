@@ -1,0 +1,50 @@
+"""v0.46 engine candidate: exact normal algebra, matrix caching, adaptive quality, telemetry."""
+from pathlib import Path
+import hashlib,sys
+p=Path(sys.argv[1]);raw=p.read_bytes()
+assert hashlib.sha256(raw).hexdigest()=='d0c93a4044ac75b9246f7ebeaf578c74f79d9b6ed27a1763d808a52310986167'
+s=raw.decode()
+def sub(a,b):
+ global s
+ assert s.count(a)==1,(a[:100],s.count(a))
+ s=s.replace(a,b)
+# Model matrices are rotation times diagonal scale, never shear. Orthogonal basis
+# column divided by its squared length is the inverse-transpose normal matrix.
+sub('vec3 norm=transpose(inverse(mat3(M)))*aN;', 'vec3 X=M[0].xyz,Y=M[1].xyz,Z=M[2].xyz;vec3 norm=X*(aN.x/max(dot(X,X),1e-12))+Y*(aN.y/max(dot(Y,Y),1e-12))+Z*(aN.z/max(dot(Z,Z),1e-12));')
+helpers="""function cachedModel(o){
+ const a=o.p,b=o.s,c=o._matrixState;
+ if(c&&c[0]===a[0]&&c[1]===a[1]&&c[2]===a[2]&&c[3]===b[0]&&c[4]===b[1]&&c[5]===b[2]&&c[6]===o.ry&&c[7]===o.rx&&c[8]===o.rz)return o._matrix;
+ o._matrixState=[...a,...b,o.ry,o.rx,o.rz];return o._matrix=model(a,b,o.ry,o.rx,o.rz);
+}
+// Trigger economy only in auto, after a sustained poor measurement; recovery
+// requires three consecutive good windows. Explicit quality remains authoritative.
+function budgetStep(b,fps,p95){
+ let next={...b};
+ const slow=fps<42||p95>32,fast=fps>56&&p95<23;
+ next.good=fast?b.good+1:0;next.bad=slow?b.bad+1:0;
+ if(next.bad>=2){
+  next.scale=Math.max(.45,Math.round((b.scale-.10)*100)/100);
+  if(next.scale<=.65&&fps<30)next.economy=true;
+  next.bad=0;
+ }else if(next.good>=3){
+  if(b.economy)next.economy=false;
+  else next.scale=Math.min(1.4,Math.round((b.scale+.05)*100)/100);
+  next.good=0;
+ }
+ return next;
+}
+"""
+sub('class Engine{constructor(canvas)',helpers+'class Engine{constructor(canvas)')
+sub('let cap={low:.65,medium:1,high:1.4,ultra:2,auto:this.scale}[this.quality]||1;', 'const economy=this.quality===\'low\'||this.quality===\'auto\'&&!!this.autoBudget?.economy;this.effectiveEconomy=economy;let cap={low:.65,medium:1,high:1.4,ultra:2,auto:this.scale}[this.quality]||1;')
+sub("let shadows=this.shadowOK&&this.quality!=='low';", "let shadows=this.shadowOK&&!economy;this.shadowActive=shadows;if(this.renderItemCount!==this.items.length){this.renderList=[...(this.staticBatches||[]),...this.items.filter(o=>!this.batchedObjects?.has(o))];this.renderItemCount=this.items.length;}")
+sub("this.uni(p,'uEconomy','uniform1f',this.quality==='low'?1:0);","this.uni(p,'uEconomy','uniform1f',economy?1:0);")
+sub('for(let o of [...(this.staticBatches||[]),...this.items]){if(this.batchedObjects?.has(o)||o.hidden||depth&&o.mat.noShadow)continue;', 'for(let o of this.renderList){if(o.hidden||depth&&o.mat.noShadow)continue;')
+sub("this.uni(p,'uM','uniformMatrix4fv',false,model(o.p,o.s,o.ry,o.rx,o.rz));","this.uni(p,'uM','uniformMatrix4fv',false,cachedModel(o));")
+# Track CPU submission time separately, not a GPU timer.
+sub('warmStart=performance.now(),metricQuality=e.quality;', 'warmStart=performance.now(),metricQuality=e.quality,submitSamples=[],updateSamples=[];')
+sub('metricQuality=e.quality;samples=[];last=0;', 'metricQuality=e.quality;samples=[];submitSamples=[];updateSamples=[];if(e.gl){e.autoBudget={scale:1,economy:false,good:0,bad:0};e.scale=1;}last=0;')
+sub('layout();updateFigures(t);updateFaces(t);updateHearth(t);let drawn=e.render(eye,at);if(drawn){', 'const updateStart=performance.now();layout();updateFigures(t);updateFaces(t);updateHearth(t);const submitStart=performance.now();let drawn=e.render(eye,at);const submitEnd=performance.now();if(drawn){if(t-warmStart>2000){updateSamples.push(submitStart-updateStart);submitSamples.push(submitEnd-submitStart);if(updateSamples.length>120){updateSamples.shift();submitSamples.shift();}}')
+sub("if(settings.quality==='auto'){if(fps<48)e.scale=Math.max(e.gl?.canvas? .55:.9,e.scale-.10);else if(fps>57)e.scale=Math.min(e.gl?1.4:1,e.scale+.05);}", "if(settings.quality==='auto'){if(e.gl){e.autoBudget=budgetStep(e.autoBudget||{scale:e.scale,economy:false,good:0,bad:0},fps,p95);e.scale=e.autoBudget.scale;}else if(fps<48)e.scale=Math.max(.9,e.scale-.10);else if(fps>57)e.scale=Math.min(1,e.scale+.05);}")
+sub('frames,shadowOK:e.shadowOK,backend:e.backend,storageOK};','frames,shadowOK:e.shadowOK,shadowActive:e.gl?!!e.shadowActive:false,backend:e.backend,storageOK,quality:e.quality,economy:!!e.effectiveEconomy,scale:e.scale,samples:samples.length,cpuUpdateMsP95:[...updateSamples].sort((a,b)=>a-b)[Math.floor(updateSamples.length*.95)]??null,cpuSubmitMsP95:[...submitSamples].sort((a,b)=>a-b)[Math.floor(submitSamples.length*.95)]??null};')
+s=s.replace('0.45.0','0.46.0')
+p.write_bytes(s.encode());print('v0.46 candidate',hashlib.sha256(p.read_bytes()).hexdigest())
