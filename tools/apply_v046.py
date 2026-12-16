@@ -86,5 +86,11 @@ sub('lastUpdate=t;window.noirMetrics=','lastUpdate=measureNow;window.noirMetrics
 # Expose raw progress independently of the completed measurement window.
 sub('const measureNow=performance.now();','const measureNow=performance.now();window.noirFrameProgress={frames,sampleCount:samples.length,clock:measureNow,raf:t,warmStart,lastUpdate,quality:e.quality};')
 
+# Finish committed moves on a logic timer even if rendering is paused.
+# Identity guard prevents a stale callback from touching a restarted match.
+sub('function perform(i){','function finishFlight(expected){if(!expected||flight!==expected)return false;flight=null;refresh();return true;}\nfunction perform(i){')
+sub('card,paired:a.paired};const actionText=', 'card,paired:a.paired};const pendingFlight=flight;setTimeout(()=>finishFlight(pendingFlight),Math.ceil(pendingFlight.duration)+32);const actionText=')
+sub('if(t>=1){flight=null;refresh();}', 'if(t>=1){finishFlight(flight);}')
+
 s=s.replace('0.45.0','0.46.0')
 p.write_bytes(s.encode());print('v0.46 candidate',hashlib.sha256(p.read_bytes()).hexdigest())
