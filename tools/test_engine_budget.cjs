@@ -1,6 +1,6 @@
 const fs=require('node:fs'),assert=require('node:assert/strict');
 const html=fs.readFileSync(process.argv[2],'utf8');
-const start=html.indexOf('function cachedModel(o)'),end=html.indexOf('class Engine{constructor(canvas)',start);
+const start=html.indexOf('function cachedModel(o)'),end=html.indexOf('class Engine{',start);
 let calls=0;
 const {cachedModel,budgetStep}=new Function('model',html.slice(start,end)+';return {cachedModel,budgetStep};')((...args)=>({id:++calls,args}));
 let o={p:[0,1,2],s:[1,2,3],rx:0,ry:0,rz:0};
@@ -28,3 +28,16 @@ for(let i=0;i<10000;i++){
  const err=Math.max(...ref.map((x,j)=>Math.abs(x-fast[j])));max=Math.max(max,err);assert(err<1e-9);
 }
 console.log(JSON.stringify({matrixCacheCalls:calls,stableCacheHits:1000,adaptiveBounds:[.45,1.4],normalCases:10000,maxAbsoluteError:max}));
+
+/* Test the actual renderer method across separate lexical scopes, as in the app. */
+assert(start>=0&&end>start,'renderer helper scope missing');
+const method=html.match(/class Engine\{(stepBudget\(b,fps,p95\)\{return budgetStep\(b,fps,p95\);\})constructor\(canvas\)/);
+assert(method,'engine budget bridge missing');
+const engine=new Function(html.slice(start,end)+';return new (class Engine{'+method[1]+'})();')();
+const app=new Function('e','b','fps','p95','return e.stepBudget(b,fps,p95);');
+let actual={scale:1,economy:false,good:0,bad:0};
+for(let i=0;i<20;i++)actual=app(engine,actual,15,70);
+assert.equal(actual.scale,.45);assert.equal(actual.economy,true);
+assert.match(html,/e\.autoBudget=e\.stepBudget\(e\.autoBudget\|\|/);
+assert(!html.includes('e.autoBudget=budgetStep('));
+console.log('cross-scope adaptive budget regression: PASS');
