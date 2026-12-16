@@ -128,6 +128,7 @@ jobs:
             assert(await page.locator('#dailyPlay').isVisible());
             assert(await page.evaluate(()=>window.noirDebug.valid()));
             report.backend = await page.evaluate(()=>window.noirDebug.getBackend());
+            report.rendererInfo=await page.evaluate(()=>window.noirDebug.getRendererInfo?.()||null);
             if(cpu) assert.match(String(report.backend),/CPU|software/i);
             record('boot / 3D canvas / valid state',{backend:report.backend});
             if(report.backend==='WebGL 2'){const stats=await page.evaluate(()=>window.noirDebug.getStaticStats());assert(stats?.drawCallsSavedPerPass>0,'no static room instances');record('room static draw command batching',stats);}
@@ -144,6 +145,7 @@ jobs:
             } catch(e) {
               report.autoQualityFailure=String(e);
               report.autoQualitySample=await page.evaluate(()=>window.noirMetrics||null);
+              report.autoFrameProgress=await page.evaluate(()=>({progress:window.noirFrameProgress||null,failure:window.noirFrameFailure||null}));
               report.checks.push({name:'auto-quality telemetry available',passed:false});
               checkErrors();
             }
@@ -153,10 +155,17 @@ jobs:
             await page.locator('#cameraMotion').selectOption('off');
             await page.locator('#closeSettings').click();
             record('settings change');
-            await page.waitForFunction(()=>window.noirMetrics?.quality==='low' && window.noirMetrics.samples>=11,{},{timeout:60000,polling:250});
-            report.lowQualitySample=await page.evaluate(()=>window.noirMetrics);
-            assert.equal(report.lowQualitySample.economy,report.backend==='WebGL 2');
-            record('fresh low-quality telemetry',{fps:report.lowQualitySample.fps,p95:report.lowQualitySample.p95});
+            try {
+              await page.waitForFunction(()=>window.noirMetrics?.quality==='low' && window.noirMetrics.samples>=11,{},{timeout:60000,polling:250});
+              report.lowQualitySample=await page.evaluate(()=>window.noirMetrics);
+              assert.equal(report.lowQualitySample.economy,report.backend==='WebGL 2');
+              record('fresh low-quality telemetry',{fps:report.lowQualitySample.fps,p95:report.lowQualitySample.p95});
+            } catch(e) {
+              report.lowQualityFailure=String(e);
+              report.lowFrameProgress=await page.evaluate(()=>({progress:window.noirFrameProgress||null,failure:window.noirFrameFailure||null}));
+              report.checks.push({name:'fresh low-quality telemetry',passed:false});
+              checkErrors();
+            }
 
             let turns=0, picks=0, observations=0;
             const ready = () => {
@@ -227,12 +236,12 @@ jobs:
             }
             report.metrics=report.metrics||await page.evaluate(()=>window.noirMetrics||null);
             checkErrors();
-            report.pass=!report.autoQualityFailure;
+            report.pass=!report.autoQualityFailure&&!report.lowQualityFailure;
             if(!report.pass)process.exitCode=1;
            }catch(e){report.pass=false;report.failure=String(e.stack||e);process.exitCode=1;console.error(report.failure);}
            finally{
              if(page){
-               try{report.metrics=report.metrics||await page.evaluate(()=>window.noirMetrics||null);await page.screenshot({path:path.join(out,'last-screen.png'),timeout:15000});}catch(e){report.screenshotError=String(e);}
+               try{report.finalFrameProgress=await page.evaluate(()=>({progress:window.noirFrameProgress||null,failure:window.noirFrameFailure||null}));report.metrics=report.metrics||await page.evaluate(()=>window.noirMetrics||null);await page.screenshot({path:path.join(out,'last-screen.png'),timeout:15000});}catch(e){report.screenshotError=String(e);}
              }
              report.finishedAt=new Date().toISOString();
              fs.writeFileSync(path.join(out,'report.json'),JSON.stringify(report,null,2));
