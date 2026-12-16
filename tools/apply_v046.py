@@ -74,5 +74,17 @@ sub('pass(this.program,false);return true;', 'pass(economy?this.economyProgram:t
 sub('function frame(t){','function frame(t){try{')
 sub('requestAnimationFrame(frame);}requestAnimationFrame(frame);', '}catch(err){window.noirFrameFailure={message:String(err),stack:err?.stack||null,frames};throw err;}requestAnimationFrame(frame);}requestAnimationFrame(frame);')
 
+# Use the same monotonic clock for frame intervals and warm-up. Under browser
+# test clocks, rAF timestamps and performance.now() can have different origins.
+sub('function frame(t){try{','function frame(t){try{const measureNow=performance.now();')
+sub('warmStart=t;lastUpdate=t;','warmStart=measureNow;lastUpdate=measureNow;')
+sub('if(t-warmStart>2000){updateSamples','if(measureNow-warmStart>2000){updateSamples')
+sub('if(last&&t-warmStart>2000){samples.push(t-last);','if(last&&measureNow-warmStart>2000){samples.push(measureNow-last);')
+sub('last=t;frames++;','last=measureNow;frames++;')
+sub('if(t-lastUpdate>1200&&samples.length>10){','if(measureNow-lastUpdate>1200&&samples.length>10){')
+sub('lastUpdate=t;window.noirMetrics=','lastUpdate=measureNow;window.noirMetrics=')
+# Expose raw progress independently of the completed measurement window.
+sub('const measureNow=performance.now();','const measureNow=performance.now();window.noirFrameProgress={frames,sampleCount:samples.length,clock:measureNow,raf:t,warmStart,lastUpdate,quality:e.quality};')
+
 s=s.replace('0.45.0','0.46.0')
 p.write_bytes(s.encode());print('v0.46 candidate',hashlib.sha256(p.read_bytes()).hexdigest())
