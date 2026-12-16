@@ -1,0 +1,208 @@
+name: YUZU NOIR Browser QA
+on:
+  push:
+    branches: [main, 'qa/**']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'checkout = current commit; published = live GitHub Pages'
+        type: choice
+        default: checkout
+        options: [checkout, published]
+permissions:
+  contents: read
+concurrency:
+  group: noir-browser-qa-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+jobs:
+  browser-qa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: chromium-desktop, browser: chromium, mobile: '0', cpu: '0', full: '1' }
+          - { name: chromium-cpu, browser: chromium, mobile: '0', cpu: '1', full: '1' }
+          - { name: firefox-desktop, browser: firefox, mobile: '0', cpu: '0', full: '0' }
+          - { name: webkit-mobile, browser: webkit, mobile: '1', cpu: '0', full: '0' }
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Install pinned Playwright
+        run: |
+          npm install --prefix "$RUNNER_TEMP/noir-qa" --no-save --no-package-lock --ignore-scripts --no-audit --no-fund playwright@1.56.1
+          node "$RUNNER_TEMP/noir-qa/node_modules/playwright/cli.js" install --with-deps ${{ matrix.browser }}
+      - name: Run game checks
+        env:
+          NOIR_BROWSER: ${{ matrix.browser }}
+          NOIR_MOBILE: ${{ matrix.mobile }}
+          NOIR_CPU: ${{ matrix.cpu }}
+          NOIR_FULL: ${{ matrix.full }}
+          TARGET_MODE: ${{ inputs.target || 'checkout' }}
+        run: |
+          set -euo pipefail
+          export NODE_PATH="$RUNNER_TEMP/noir-qa/node_modules"
+          export NOIR_REPORT_DIR="$GITHUB_WORKSPACE/qa-results"
+          mkdir -p "$NOIR_REPORT_DIR"
+          if [ "$TARGET_MODE" = "published" ]; then
+            export NOIR_BASE_URL="https://ikedatatsunari.github.io/yuzu-noir/"
+          else
+            python3 -m http.server 8000 --bind 127.0.0.1 > "$NOIR_REPORT_DIR/server.log" 2>&1 &
+            SERVER_PID=$!
+            trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+            export NOIR_BASE_URL="http://127.0.0.1:8000/"
+            for i in {1..20}; do
+              if curl -fsS -o /dev/null "$NOIR_BASE_URL"; then break; fi
+              sleep 1
+            done
+            curl -fsS -o /dev/null "$NOIR_BASE_URL"
+          fi
+          cat > "$RUNNER_TEMP/noir-qa/qa-browser.cjs" <<'NOIR_SCRIPT'
+          const { chromium, firefox, webkit, devices } = require('playwright');
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const assert = require('node:assert/strict');
+
+          const engine = process.env.NOIR_BROWSER || 'chromium';
+          const mobile = process.env.NOIR_MOBILE === '1';
+          const cpu = process.env.NOIR_CPU === '1';
+          const html = process.env.NOIR_HTML;
+          const full = process.env.NOIR_FULL !== '0';
+          const out = process.env.NOIR_REPORT_DIR || 'qa-results';
+          const target = process.env.NOIR_BASE_URL || 'http://127.0.0.1:8000/';
+          const errors = [];
+          const report = {engine,mobile,cpu,mode:html?'setContent (no origin storage verification)':target,full,checks:[],pageErrors:errors,metrics:null,fixedGameDate:'2026-12-16 JST',startedAt:new Date().toISOString()};
+          fs.mkdirSync(out,{recursive:true});
+
+          function forceCPU() {
+           const orig = HTMLCanvasElement.prototype.getContext;
+           HTMLCanvasElement.prototype.getContext = function(type,...args) {
+             if (['webgl','webgl2','experimental-webgl'].includes(type)) return null;
+             return orig.call(this,type,...args);
+           };
+          }
+          const record = (name,data={}) => report.checks.push({name,passed:true,...data});
+          const checkErrors = () => assert.equal(errors.length,0,errors.join('\n'));
+
+          async function run(){
+           let browser, page, context;
+           try{
+            const launcher = {chromium,firefox,webkit}[engine];
+            assert(launcher, 'Unsupported browser');
+            browser = await launcher.launch({headless:true,...(process.env.NOIR_CHROMIUM_PATH && engine==='chromium'?{executablePath:process.env.NOIR_CHROMIUM_PATH,args:['--no-sandbox']}: {})});
+            context = await browser.newContext(mobile?{...devices['iPhone 13'],locale:'ja-JP',timezoneId:'Asia/Tokyo'}:{viewport:{width:1363,height:936},locale:'ja-JP',timezoneId:'Asia/Tokyo'});
+            if(cpu) await context.addInitScript(forceCPU);
+            page = await context.newPage();
+            page.setDefaultTimeout(45000);
+            page.on('pageerror',e=>errors.push(String(e.stack||e)));
+            await page.clock.setFixedTime(new Date('2026-12-16T03:00:00Z'));
+            if(html) {
+              if(cpu) await page.evaluate(forceCPU);
+              await page.setContent(fs.readFileSync(html,'utf8'),{waitUntil:'domcontentloaded',timeout:90000});
+            } else {
+              const response = await page.goto(target,{waitUntil:'domcontentloaded',timeout:90000});
+              assert(response?.ok(),'HTTP load failed: '+response?.status());
+            }
+            await page.waitForFunction(()=>typeof window.noirDebug?.valid==='function',{},{timeout:60000});
+            assert.match(await page.title(),/YUZU NOIR/);
+            assert(await page.locator('#scene').isVisible());
+            assert(await page.locator('#dailyPlay').isVisible());
+            assert(await page.evaluate(()=>window.noirDebug.valid()));
+            report.backend = await page.evaluate(()=>window.noirDebug.getBackend());
+            if(cpu) assert.match(String(report.backend),/CPU|software/i);
+            record('boot / 3D canvas / valid state',{backend:report.backend});
+            checkErrors();
+
+            await page.locator('#dailyPlay').click();
+            await page.waitForFunction(()=>document.querySelector('#start').hidden && window.noirDebug.getDeal()===false,{},{timeout:60000});
+            assert(await page.evaluate(()=>window.noirDebug.valid()));
+            record('daily start / deal complete');
+            await page.locator('#settings').click();
+            await page.locator('#quality').selectOption('low');
+            await page.locator('#speed').selectOption('fast');
+            await page.locator('#cameraMotion').selectOption('off');
+            await page.locator('#closeSettings').click();
+            record('settings change');
+
+            let turns=0, picks=0, observations=0;
+            const ready = () => {
+              if(!document.querySelector('#result').hidden) return 'result';
+              return document.querySelector('#choices button:not([disabled])') && !window.noirDebug.getFlight() && !window.noirDebug.getDeal() ? 'pick' : false;
+            };
+            const deadline=Date.now()+240000;
+            while(Date.now()<deadline){
+              checkErrors();
+              const status = await (await page.waitForFunction(ready,{},{timeout:45000,polling:250})).jsonValue();
+              if(status==='result') break;
+              assert(await page.evaluate(()=>window.noirDebug.valid()));
+              const step=await page.evaluate(()=>window.noirDebug.getState().steps);
+              if(picks===0){
+                for(let n=0;n<3;n++){await page.locator('#observeCard').click();observations++;}
+                assert((await page.locator('#tellHint').textContent()).trim().length>0,'observation missing');
+              }
+              await page.locator('#choices button:not([disabled])').first().click();
+              await page.waitForFunction(step=>window.noirDebug.getState().steps>step,step,{timeout:45000,polling:250});
+              picks++;
+              turns=await page.evaluate(()=>window.noirDebug.getState().steps);
+              assert(await page.evaluate(()=>window.noirDebug.valid()));
+              if(!full) break;
+            }
+            assert(picks>0,'no player draw observed');
+            record('observation / player selection / card invariant',{picks,observations,turns});
+            report.metrics=await page.evaluate(()=>window.noirMetrics||null);
+            if(full){
+              assert(await page.locator('#result').isVisible(),'match did not finish before deadline');
+              const state=await page.evaluate(()=>window.noirDebug.getState());
+              assert(Number.isInteger(state.loser) && state.loser>=0 && state.loser<4);
+              assert(await page.evaluate(()=>window.noirDebug.valid()));
+              record('match completion',{turns:state.steps,loser:state.loser});
+              if(!html){
+                await page.reload({waitUntil:'domcontentloaded',timeout:90000});
+                await page.waitForFunction(()=>typeof window.noirDebug?.valid==='function');
+                await page.locator('#recordsOpen').click();
+                assert.match((await page.locator('#recordSummary').textContent()).trim(),/^1戦/,'record not persisted');
+                record('reload / persisted match record');
+                await page.locator('#recordsPanel details summary').click();
+                await page.locator('#recordsExport').click();
+                const backup = await page.locator('#recordsTransfer').inputValue();
+                assert.equal(JSON.parse(backup).book.ledger.length,1);
+                await page.locator('#recordsImport').click();
+                assert.match((await page.locator('#recordSummary').textContent()).trim(),/^1戦/,'duplicate record');
+                await page.locator('#recordsTransfer').fill('{invalid');
+                await page.locator('#recordsImport').click();
+                assert.match((await page.locator('#recordsStatus').textContent()),/復元できません/);
+                assert.match((await page.locator('#recordSummary').textContent()).trim(),/^1戦/,'record changed after invalid import');
+                record('backup merge idempotency / invalid import rejected');
+              }
+            }
+            report.metrics=report.metrics||await page.evaluate(()=>window.noirMetrics||null);
+            checkErrors();
+            report.pass=true;
+           }catch(e){report.pass=false;report.failure=String(e.stack||e);process.exitCode=1;console.error(report.failure);}
+           finally{
+             if(page){
+               try{report.metrics=report.metrics||await page.evaluate(()=>window.noirMetrics||null);await page.screenshot({path:path.join(out,'last-screen.png'),timeout:15000});}catch(e){report.screenshotError=String(e);}
+             }
+             report.finishedAt=new Date().toISOString();
+             fs.writeFileSync(path.join(out,'report.json'),JSON.stringify(report,null,2));
+             console.log(JSON.stringify(report,null,2));
+             if(browser) await browser.close().catch(()=>{});
+           }
+          }
+          run().catch(e=>{console.error(e);process.exitCode=1});
+          NOIR_SCRIPT
+          node "$RUNNER_TEMP/noir-qa/qa-browser.cjs"
+      - name: Save QA evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: noir-qa-${{ matrix.name }}
+          path: qa-results/
+          if-no-files-found: warn
+          retention-days: 3
