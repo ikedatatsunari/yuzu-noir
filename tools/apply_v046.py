@@ -99,5 +99,16 @@ sub("this.uni(p,'uSurface','uniform1f',m.normalMap&&m.roughMap?1:0);g.activeText
 sub("if(!gl)throw Error('WebGL 2 unavailable');", "if(!gl)throw Error('WebGL 2 unavailable');const dbg=gl.getExtension('WEBGL_debug_renderer_info');this.rendererInfo={renderer:gl.getParameter(dbg?dbg.UNMASKED_RENDERER_WEBGL:gl.RENDERER),vendor:gl.getParameter(dbg?dbg.UNMASKED_VENDOR_WEBGL:gl.VENDOR),unmasked:!!dbg};")
 sub('getBackend:()=>e.backend,getStaticStats:', 'getBackend:()=>e.backend,getRendererInfo:()=>e.rendererInfo||null,getStaticStats:')
 
+# Per-pass texture/VAO binding cache. No material values or sampling change.
+# Texture units may be changed by other rendering code between frames, so
+# caches are local to a pass and initialized empty every time.
+sub('let pass=(p,depth)=>{g.useProgram(p.p);', 'let pass=(p,depth)=>{const boundTextures=new Map();let boundVAO=null,binds=0;const bindTexture=(unit,tex)=>{if(boundTextures.get(unit)===tex)return;g.activeTexture(g.TEXTURE0+unit);g.bindTexture(g.TEXTURE_2D,tex);boundTextures.set(unit,tex);binds++;};g.useProgram(p.p);')
+sub('g.bindTexture(g.TEXTURE_2D,m.tex||this.white);', 'bindTexture(0,m.tex||this.white);')
+sub('g.activeTexture(g.TEXTURE2);g.bindTexture(g.TEXTURE_2D,m.normalMap||this.white);g.activeTexture(g.TEXTURE3);g.bindTexture(g.TEXTURE_2D,m.roughMap||this.white);g.activeTexture(g.TEXTURE0);', 'bindTexture(2,m.normalMap||this.white);bindTexture(3,m.roughMap||this.white);')
+sub('g.bindVertexArray(o.mesh.vao);if(o.instanceCount)', 'if(boundVAO!==o.mesh.vao){g.bindVertexArray(o.mesh.vao);boundVAO=o.mesh.vao;}if(o.instanceCount)')
+sub('this.drawCalls++;}};if(shadows)', 'this.drawCalls++;}this.textureBinds=(this.textureBinds||0)+binds;g.activeTexture(g.TEXTURE0);};if(shadows)')
+sub('this.drawCalls=0;let shadows=', 'this.drawCalls=0;this.textureBinds=0;let shadows=')
+sub('drawCalls:e.drawCalls,renderWidth:', 'drawCalls:e.drawCalls,textureBinds:e.textureBinds??null,renderWidth:')
+
 s=s.replace('0.45.0','0.46.0')
 p.write_bytes(s.encode());print('v0.46 candidate',hashlib.sha256(p.read_bytes()).hexdigest())
