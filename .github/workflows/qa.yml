@@ -37,6 +37,11 @@ jobs:
       - name: Build v0.44 candidate for tests (no publish)
         if: ${{ inputs.target != 'published' }}
         run: python3 tools/apply_v044.py index.html
+      - name: Build and unit-test v0.45 static instancing prototype
+        if: ${{ inputs.target != 'published' }}
+        run: |
+          python3 tools/apply_v045.py index.html
+          node tools/test_static_batches.cjs index.html
       - name: Install pinned Playwright
         run: |
           npm install --prefix "$RUNNER_TEMP/noir-qa" --no-save --no-package-lock --ignore-scripts --no-audit --no-fund playwright@1.56.1
@@ -120,6 +125,7 @@ jobs:
             report.backend = await page.evaluate(()=>window.noirDebug.getBackend());
             if(cpu) assert.match(String(report.backend),/CPU|software/i);
             record('boot / 3D canvas / valid state',{backend:report.backend});
+            if(report.backend==='WebGL 2'){const stats=await page.evaluate(()=>window.noirDebug.getStaticStats());assert(stats?.drawCallsSavedPerPass>0,'no static room instances');record('room static draw command batching',stats);}
             checkErrors();
 
             await page.locator('#dailyPlay').click();
