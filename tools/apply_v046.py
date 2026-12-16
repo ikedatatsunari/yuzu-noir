@@ -110,5 +110,13 @@ sub('this.drawCalls++;}};if(shadows)', 'this.drawCalls++;}this.textureBinds=(thi
 sub('this.drawCalls=0;let shadows=', 'this.drawCalls=0;this.textureBinds=0;let shadows=')
 sub('drawCalls:e.drawCalls,renderWidth:', 'drawCalls:e.drawCalls,textureBinds:e.textureBinds??null,renderWidth:')
 
+# budgetStep is scoped to the renderer module, not the application closure.
+# Expose a narrow method on Engine and invoke it through the live instance.
+sub('class Engine{constructor(canvas)', 'class Engine{stepBudget(b,fps,p95){return budgetStep(b,fps,p95);}constructor(canvas)')
+sub('e.autoBudget=budgetStep(e.autoBudget||', 'e.autoBudget=e.stepBudget(e.autoBudget||')
+# Regression: the app must not directly reference the renderer-private helper.
+assert s.count('e.autoBudget=e.stepBudget(e.autoBudget||')==1
+assert 'e.autoBudget=budgetStep(' not in s
+
 s=s.replace('0.45.0','0.46.0')
 p.write_bytes(s.encode());print('v0.46 candidate',hashlib.sha256(p.read_bytes()).hexdigest())
