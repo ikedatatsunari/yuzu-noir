@@ -480,3 +480,56 @@ sub("['','視線をそらす','小さくうつむく','首を傾ける'][q]", "[
 p.write_bytes(s.encode());print('character tell candidate',hashlib.sha256(p.read_bytes()).hexdigest())
 
 subprocess.run(["node","-e","const fs=require('node:fs'),assert=require('node:assert/strict');\nconst html=fs.readFileSync(process.argv[1],'utf8');\nconst a=html.indexOf('/* Pure articulated part animation.'),b=html.indexOf('/* Screen-space card selection',a);\nconst rig=new Function('module',html.slice(a,b)+';return module.exports')({exports:{}});\nconst s=html.indexOf('globalThis.NoirCharacters=')+'globalThis.NoirCharacters='.length,z=html.indexOf('</script>',s);\nconst models=new Function('return '+html.slice(s,z).trim().replace(/;\\s*$/,''))();\nlet cases=0,endpoints=0,max=0,endpointError=0,blinkProfiles=0;\nconst signatures=[];\nfor(const [name,data] of Object.entries(models)){\n const base=rig.decode(data),palette=new Float32Array(data.parts.length*16);\n signatures.push(rig.tellMotion(name,1,.5));\n let blinkSeen=false;\n for(const signal of [0,1])for(let i=0;i<=24;i++){\n  const p=i/24,loopPhase=.32+p*.12,time=loopPhase*rig.idlePeriod,tell=rig.tellMotion(name,signal,p),ctx={loopPhase,tell};\n  assert(Object.entries(tell).every(([k,v])=>k==='blink'?typeof v==='boolean':Number.isFinite(v)&&Math.abs(v)<.5));\n  if(!signal)assert(!tell.blink);else blinkSeen||=tell.blink;\n  const actual=rig.motion(data,base,time,'react',name,ctx);\n  rig.motion(data,base,time,'react',name,ctx,null,palette);\n  if(i===0||i===24){\n   const idle=rig.motion(data,base,time,'idle',name,{loopPhase});\n   for(let j=0;j<actual.length;j++)endpointError=Math.max(endpointError,Math.abs(actual[j]-idle[j]));\n   endpoints++;\n  }\n  data.parts.forEach((part,j)=>{const m=palette.subarray(j*16,j*16+16);\n   for(let k=part.start*8;k<(part.start+part.count)*8;k+=8)for(let c=0;c<3;c++){\n    const x=m[c]*base[k]+m[4+c]*base[k+1]+m[8+c]*base[k+2]+m[12+c];\n    const d=Math.abs(x-actual[k+c]);assert(d<1e-6);max=Math.max(max,d);\n   }\n  });cases++;\n }\n assert(blinkSeen);blinkProfiles++;\n const weak=rig.tellMotion(name,0,.5),strong=rig.tellMotion(name,1,.5);\n assert(Math.hypot(strong.yaw,strong.nod,strong.tilt)>5*Math.hypot(weak.yaw,weak.nod,weak.tilt));\n}\nassert.equal(endpointError,0);assert.equal(new Set(signatures.map(JSON.stringify)).size,3);\nconst start=html.indexOf('function tellMotion('),end=html.indexOf('function motion(',start);\nassert(!/state\\.|\\.hands|\\bJOKER\\b|publicTells/.test(html.slice(start,end)));\nassert.match(html,/tellMotion\\(o\\.profile,signal,p\\)/);\nassert.match(html,/tellKey!==undefined/);\nconsole.log(JSON.stringify({models:3,publicSignalCases:cases,continuousEndpoints:endpoints,endpointError,maxPaletteError:max,distinctProfiles:3,blinkProfiles,hiddenHandAccess:false}));\n",str(p)],check=True)
+
+"""Continuous card draw, flip, and two-card placement choreography."""
+from pathlib import Path
+import hashlib,sys
+p=Path(sys.argv[1]);raw=p.read_bytes()
+assert hashlib.sha256(raw).hexdigest()=='fb45b729090ae35c5bcc2e063b70640642c4b0550638acf857e7445a9d8b352c'
+s=raw.decode()
+def sub(a,b):
+ global s
+ assert s.count(a)==1,(a[:100],s.count(a))
+ s=s.replace(a,b)
+helper="""// Pure presentation interpolation; receives already-committed visual card data.
+function cardFlightPose(f,t){
+ const u=clamp(t),ch=choreography(u,f.paired),phase=ch.phase,a=ch.travel;
+ const lerp=(from,to,q)=>from.map((x,i)=>x+(to[i]-x)*q);
+ const turn=(from,to,q)=>from+Math.atan2(Math.sin(to-from),Math.cos(to-from))*q;
+ const bell=q=>q===0||q===1?0:Math.sin(Math.PI*q)**2;
+ const peel=smooth(phase/.16)*(1-smooth((phase-.12)/.20));
+ let p=lerp(f.from,f.receive,a),rot=turn(f.rot,f.endRot,a);
+ const dx=f.receive[0]-f.from[0],dz=f.receive[2]-f.from[2],len=Math.hypot(dx,dz)||1;
+ const side=.085*bell(a);
+ p[0]+=-dz/len*side;p[2]+=dx/len*side;
+ p[1]+=.11*peel+.38*bell(a);
+ const flip=smooth((phase-.20)/.56);
+ let rx=f.player===0?Math.PI*(1-flip)-.10*peel:.20*bell(a)+.10*peel;
+ let bend=.041*peel+.055*bell(a),mate=null;
+ if(f.paired){
+  const face=f.player===0?f.mate:-1;
+  mate={p:f.mateFrom.slice(),rot:f.mateRot,rx:0,bend:0,face};
+  if(u>=.65){
+   const q=clamp((u-.65)/.35),d=smooth(q),m=smooth((q-.12)/.88);
+   p=lerp(f.receive,f.to,d);p[1]+=.24*bell(d);
+   rot=turn(f.endRot,f.pileRot,d);rx=.12*bell(d);bend=.045*bell(d);
+   mate.p=lerp(f.mateFrom,f.to,m);mate.p[1]+=.24*bell(m)+.023*m;
+   mate.rot=turn(f.mateRot,f.pileRot,m);mate.rx=-.10*bell(m);mate.bend=.035*bell(m);
+  }
+ }
+ return {ch,drawn:{p,rot,rx,bend,face:f.player===0?f.card:-1},mate};
+}
+"""
+sub('function lookYaw(origin,rotation,target){',helper+'function lookYaw(origin,rotation,target){')
+sub('const api={decode,motion,tellMotion,blink,choreography,','const api={decode,motion,tellMotion,blink,choreography,cardFlightPose,')
+a=s.index('if(flight){let t=Math.min(1,Math.max(0,(now-flight.start)/flight.duration)),ch=NoirRig.choreography(t,flight.paired),a=ch.travel,')
+b=s.index('if(t>=1){finishFlight(flight);}',a)
+s=s[:a]+"""if(flight){let t=Math.min(1,Math.max(0,(now-flight.start)/flight.duration)),pose=NoirRig.cardFlightPose(flight,t),ch=pose.ch;
+if(pose.mate){const m=pose.mate;place(pool[n++],m.p,m.rot,m.face,m.rx,m.bend);}
+if(!flight.pickSound&&ch.phase>.06){flight.pickSound=true;sound('draw');}
+if(!flight.landSound&&(flight.paired?ch.discard>.95:ch.travel>.95)){flight.landSound=true;sound(flight.paired?'pair':'land');}
+const d=pose.drawn;place(pool[n++],d.p,d.rot,d.face,d.rx,d.bend);"""+s[b:]
+# The declared face stays concealed for all CPU moves, even when the card rotates.
+p.write_bytes(s.encode());print('card flight candidate',hashlib.sha256(p.read_bytes()).hexdigest())
+
+subprocess.run(["node","-e","const fs=require('node:fs'),assert=require('node:assert/strict');\nconst html=fs.readFileSync(process.argv[1],'utf8');\nconst a=html.indexOf('/* Pure articulated part animation.'),b=html.indexOf('/* Screen-space card selection',a);\nconst rig=new Function('module',html.slice(a,b)+';return module.exports')({exports:{}});\nconst distance=(a,b)=>Math.hypot(...a.map((x,i)=>x-b[i]));\nconst angle=(a,b)=>Math.abs(Math.atan2(Math.sin(a-b),Math.cos(a-b)));\nlet cases=0,joins=0,maxJump=0,maxJoin=0;\nfor(const paired of [false,true])for(let player=0;player<4;player++)for(const card of [0,17,52]){\n const f={from:[-2.4,.16,-.4],receive:[1.1,.16,1.7],to:[.11,.31,.04],rot:3.1,endRot:-2.8,pileRot:.8,mateRot:1.9,mateFrom:[.8,.16,1.6],player,card,paired,mate:34};\n const first=rig.cardFlightPose(f,0),last=rig.cardFlightPose(f,1);\n assert(distance(first.drawn.p,f.from)<1e-10);assert(distance(last.drawn.p,paired?f.to:f.receive)<1e-10);\n assert(angle(first.drawn.rot,f.rot)<1e-10);assert(angle(last.drawn.rot,paired?f.pileRot:f.endRot)<1e-10);\n assert.equal(first.drawn.rx,player===0?Math.PI:0);assert.equal(last.drawn.rx,0);assert.equal(first.drawn.bend,0);assert.equal(last.drawn.bend,0);\n if(paired){assert(distance(first.mate.p,f.mateFrom)<1e-10);assert(distance(last.mate.p,[f.to[0],f.to[1]+.023,f.to[2]])<1e-10);\n  const l=rig.cardFlightPose(f,.65-1e-6),r=rig.cardFlightPose(f,.65+1e-6);\n  const jump=Math.max(distance(l.drawn.p,r.drawn.p),angle(l.drawn.rot,r.drawn.rot),Math.abs(l.drawn.rx-r.drawn.rx),distance(l.mate.p,r.mate.p));assert(jump<1e-6);maxJoin=Math.max(maxJoin,jump);joins++;\n }\n let prev=first;\n for(let i=0;i<=1000;i++){\n  const p=rig.cardFlightPose(f,i/1000);\n  assert(p.drawn.p.every(Number.isFinite));assert(p.drawn.bend>=0&&p.drawn.bend<.1);assert(p.drawn.p[1]>=Math.min(f.from[1],f.receive[1],f.to[1])-1e-8);\n  assert.equal(p.drawn.face,player===0?card:-1);\n  if(paired)assert.equal(p.mate.face,player===0?f.mate:-1);\n  const jump=distance(p.drawn.p,prev.drawn.p);assert(jump<.03);maxJump=Math.max(maxJump,jump);prev=p;cases++;\n }\n}\nassert.match(html,/NoirRig\\.cardFlightPose\\(flight,t\\)/);\nassert.match(html,/pose\\.mate/);\nassert.match(html,/finishFlight\\(flight\\)/);\nconsole.log(JSON.stringify({trajectorySamples:cases,pairedJoins:joins,maxJoin,maxStepDistance:maxJump,concealedCPUArtwork:true}));\n",str(p)],check=True)
