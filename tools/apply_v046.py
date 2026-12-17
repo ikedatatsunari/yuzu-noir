@@ -203,3 +203,41 @@ print('view culling candidate',hashlib.sha256(p.read_bytes()).hexdigest())
 
 import subprocess
 subprocess.run(["node","-e","const assert=require('node:assert/strict'),fs=require('node:fs');\nconst html=fs.readFileSync(process.argv[1],'utf8');\nconst a=html.indexOf('function vertexBounds(a)'),b=html.indexOf('class Engine{',a);\nassert(a>=0&&b>a);\nconst {vertexBounds,worldBounds,batchBounds,viewPlanes,outsideView,objectBounds}=new Function(html.slice(a,b)+';return {vertexBounds,worldBounds,batchBounds,viewPlanes,outsideView,objectBounds}')();\nconst bounds=vertexBounds([-1,-2,-3,0,0,0,0,0,1,2,3,0,0,0,0,0]);\nassert.deepEqual(bounds,{c:[0,0,0],r:[1,2,3]});\nassert.equal(vertexBounds([1,2,3]),null);\nconst I=new Float32Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]);\nconst planes=viewPlanes(I);\nassert(!outsideView({c:[1.5,0,0],r:[.5,.5,.5]},planes));\nassert(outsideView({c:[1.6,0,0],r:[.5,.5,.5]},planes));\nassert(!outsideView(null,planes));\nassert(!outsideView(bounds,null));\nconst translation=(x,y,z)=>{const m=I.slice();m.set([x,y,z],12);return m};\nconst combined=new Float32Array([...translation(-10,0,0),...translation(10,0,0)]);\nassert(!outsideView(batchBounds(bounds,combined),planes),'batch traversing visible space must stay');\nassert(outsideView(batchBounds(bounds,new Float32Array([...translation(10,0,0),...translation(20,0,0)])),planes));\nconst o={mesh:{bounds},bend:0},m=translation(0,0,0);\nassert.equal(objectBounds(o,m),objectBounds(o,m));\no.bend=.1;assert.equal(objectBounds(o,m),null);o.bend=0;o.mesh.dynamic=true;assert.equal(objectBounds(o,m),null);\nlet seed=12345678;\nconst rand=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296};\nlet culled=0,visible=0;\nfor(let i=0;i<20000;i++){\n const t=rand()*6.28,c=Math.cos(t),s=Math.sin(t),x=rand()*3+.01,y=rand()*3+.01,z=rand()*3+.01;\n const m=new Float32Array([c*x,0,s*x,0,0,y,0,0,-s*z,0,c*z,0,(rand()-.5)*40,(rand()-.5)*40,-rand()*40,1]);\n // Independently project the eight local corners into clip coordinates.\n const vp=new Float32Array([1.8,0,0,0,0,2.2,0,0,0,0,-1.004,-1,0,0,-.2004,0]);\n const corners=[];\n for(const X of [-1,1])for(const Y of [-2,2])for(const Z of [-3,3]){\n  const w=[0,1,2,3].map(j=>m[j]*X+m[4+j]*Y+m[8+j]*Z+m[12+j]);\n  corners.push([0,1,2,3].map(j=>vp[j]*w[0]+vp[4+j]*w[1]+vp[8+j]*w[2]+vp[12+j]*w[3]));\n }\n const outside=[0,1,2].some(j=>[1,-1].some(sign=>corners.every(v=>v[3]+sign*v[j]<0)));\n if(outsideView(worldBounds(bounds,m),viewPlanes(vp))){assert(outside,'false cull at '+i);culled++;}else visible++;\n}\nassert(culled>0&&visible>0);\nassert.match(html,/if\\(!depth&&outsideView\\(objectBounds\\(o,matrix\\),planes\\)\\)/);\nconsole.log(JSON.stringify({cases:20000,culled,retained:visible,falseCulls:0,shadowPass:'preserved',bentAndDynamic:'fail-open'}));\n",str(p)],check=True)
+
+"""Reuse GPU-bound pose buffers, keeping CPU pose cache ownership unchanged."""
+from pathlib import Path
+import sys,hashlib
+p=Path(sys.argv[1]);raw=p.read_bytes()
+assert hashlib.sha256(raw).hexdigest()=='085d421362e2ed7c2181257baefc17a1237d7fb457c3f6077fee94f9066ba65f'
+s=raw.decode()
+prior=s[s.index("/* Pure articulated part animation."):s.index("/* Screen-space card selection")]
+def sub(a,b):
+ global s
+ assert s.count(a)==1,(a[:100],s.count(a))
+ s=s.replace(a,b)
+sub("function motion(data,base,t,mode='idle',profile='standard',context=null){\n const out=new Float32Array(base.length),loop=", """function motion(data,base,t,mode='idle',profile='standard',context=null,target=null){
+ // A caller-provided buffer is owned by that caller; never mutate the source.
+ if(target!==null&&(!(target instanceof Float32Array)||target.length!==base.length||target.buffer===base.buffer))throw new Error('invalid pose target');
+ const out=target||new Float32Array(base.length);
+ if(target)out.fill(0);
+ const loop=""")
+sub("  for(let k=part.start*8;k<(part.start+part.count)*8;k+=8){let x=base[k]", """  const start=part.start*8,end=(part.start+part.count)*8;
+  // Rigid, non-rotating body parts only need a vertical translation.
+  if(r[0]===1&&r[4]===1&&r[8]===1&&r[1]===0&&r[2]===0&&r[3]===0&&r[5]===0&&r[6]===0&&r[7]===0&&tx===0&&tz===0){
+   out.set(base.subarray(start,end),start);
+   if(ty!==0)for(let k=start+1;k<end;k+=8)out[k]=base[k]+ty;
+   continue;
+  }
+  for(let k=start;k<end;k+=8){let x=base[k]""")
+sub("if(!changed&&t-o.poseTime<interval)continue;let context=null,time=mode==='loss'", "if(!changed&&e.gl&&mode==='loss'&&o.poseTime!==-Infinity){o.rigStaticSkips=(o.rigStaticSkips||0)+1;continue;}if(!changed&&t-o.poseTime<interval)continue;let context=null,time=mode==='loss'")
+sub("else e.update(o,NoirRig.motion(o.source,o.base,time,mode,o.profile,context));o.mode=mode;", """else {
+ // bufferSubData copies synchronously; unlike CPU raster caching, no retained
+ // reference to the JS view is needed after this upload.
+ o.poseScratch??=new Float32Array(o.base.length);
+ e.update(o,NoirRig.motion(o.source,o.base,time,mode,o.profile,context,o.poseScratch));
+ o.rigUploads=(o.rigUploads||0)+1;
+ }o.mode=mode;""")
+sub('getPoseCacheStats:()=>figures.map(o=>({poses:', 'getRigBufferStats:()=>figures.map(o=>({name:o.profile,bytes:o.poseScratch?.byteLength||0,uploads:o.rigUploads||0,staticSkips:o.rigStaticSkips||0})),getPoseCacheStats:()=>figures.map(o=>({poses:')
+p.write_bytes(s.encode());print('rig buffer candidate',hashlib.sha256(p.read_bytes()).hexdigest())
+
+subprocess.run(["node","-e",'const fs=require(\'node:fs\'),assert=require(\'node:assert/strict\');\nconst candidate=fs.readFileSync(process.argv[1],\'utf8\'),original=candidate;\nfunction rig(s){let a=s.indexOf(\'/* Pure articulated part animation.\'),b=s.indexOf(\'/* Screen-space card selection\',a);assert(a>=0&&b>a);return new Function(\'module\',s.slice(a,b)+\';return module.exports\')({exports:{}});}\nconst prev=new Function("module",process.argv[2]+";return module.exports")({exports:{}}),next=rig(candidate);\nconst a=original.indexOf(\'globalThis.NoirCharacters=\')+\'globalThis.NoirCharacters=\'.length,b=original.indexOf(\'</script>\',a);\nconst data=new Function(\'return \'+original.slice(a,b).trim().replace(/;\\s*$/,\'\'))();\nlet cases=0,values=0,max=0,scratchBytes=0,avoided=0;\nfor(const [name,model] of Object.entries(data)){\n const base=prev.decode(model),copy=base.slice(),target=new Float32Array(base.length);\n scratchBytes+=target.byteLength;\n for(const mode of [\'idle\',\'draw\',\'react\',\'win\',\'loss\'])for(let i=0;i<12;i++){\n  const time=i/11,ctx=mode===\'idle\'?{loopPhase:time}:mode===\'draw\'||mode===\'react\'?{yaw:-.4+.8*time,gesture:Math.sin(time*Math.PI)}:null;\n  const expected=prev.motion(model,base,time,mode,name,ctx);\n  const actual=next.motion(model,base,time,mode,name,ctx,target);\n  assert.equal(actual,target);assert.equal(actual.length,expected.length);\n  for(let j=0;j<actual.length;j++){const d=Math.abs(actual[j]-expected[j]);assert(Number.isFinite(d));max=Math.max(max,d);assert(d<=1e-7);}\n  cases++;values+=actual.length;avoided+=actual.byteLength;\n }\n assert.deepEqual(base,copy);\n assert.throws(()=>next.motion(model,base,0,\'idle\',name,null,base));\n assert.throws(()=>next.motion(model,base,0,\'idle\',name,null,new Float32Array(1)));\n // Default callers must still get independent arrays (CPU cache ownership).\n assert.notEqual(next.motion(model,base,0),next.motion(model,base,0));\n}\nconsole.log(JSON.stringify({models:Object.keys(data).length,cases,values,maxAbsoluteError:max,scratchBytes,repeatedAllocationBytesAvoided:avoided-scratchBytes}));\n',str(p),prior],check=True)
