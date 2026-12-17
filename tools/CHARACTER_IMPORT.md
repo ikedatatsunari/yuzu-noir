@@ -29,8 +29,7 @@ The coordinate mapping is Blender (x,y,z) to engine (x,z,-y).
 
 - Mesh triangles, normals, UVs and three aligned atlases (base color, tangent normal, metallic/roughness) are exported. Packed MR uses green=roughness, blue=metallic, with glTF scalar factors applied. The GPU high-quality shader uses both; economy/CPU use simple average roughness/metallic approximations (CPU does not shade metallic per pixel).
 - 64 mesh objects, 16 materials, 200,000 expanded triangle vertices per model.
-- More than 12 engine joints use CPU deformation. Imported armature/animation clips
-  are currently NOT transferred. Arbitrary weighted rigs, morph targets, material
+- More than 12 engine joints use CPU deformation. The optional --skin path supports one imported armature (63 bones + identity), 4 weights per vertex, 50,000 expanded vertices, and one sampled active timeline clip per conversion. CPU skinning uploads deformed vertices to WebGL; GPU weighted skinning and morph targets, material
   layers, transparency, occlusion/emission maps and animated glTF nodes need
   a separate importer stage. Bake or simplify complex shader graphs and repeating UVs.
 - Validated file data is not a substitute for visual, rig, and performance acceptance.
@@ -44,3 +43,17 @@ The test generates an original fixture in Blender, converts it and optionally ot
 models, tests normalized vertices, normals, UVs, reflected winding, PNG CRC and
 color orientation, packed MR factors and normal strength, then validates and embeds the resulting cast pack.
 No actual browser frame or FPS is measured by this test.
+
+## Imported skeletal clips (experimental)
+
+Use `--skin --clip idle --fps 30` to transfer the active armature action as sampled
+matrices. Use optional `--clip-start` and `--clip-end` to specify the Blender
+frame range. The engine supports idle/draw/react/win/loss clip identifiers and falls
+back to idle or rest. One clip is exported per invocation; multiple clips may be
+combined only if the normalized bind geometry, joints and weights match exactly.
+The runtime uses four quantized influences and interpolated affine transforms
+with 150ms mode crossfade; author cyclic idle clips with matching endpoints.
+Source hierarchy is represented as sampled skin matrices, not a runtime editable
+bone graph. One armature only; apply topology-changing modifiers before import.
+Run `python tools/test_skeletal_pipeline.py built.html` to compare deformation
+against Blender and validate embedding. GPU performance is not measured.
