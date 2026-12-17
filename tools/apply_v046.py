@@ -1108,3 +1108,90 @@ sub('to:[.02+pileIndex*.007,.15+pileIndex*.019,.04],pileRot:pileIndex*.10','to:N
 p.write_bytes(s.encode());print('card contact candidate',hashlib.sha256(p.read_bytes()).hexdigest())
 
 subprocess.run(["node","-e","const fs=require('node:fs'),assert=require('node:assert/strict');const html=fs.readFileSync(process.argv[1],'utf8'),a=html.indexOf('/* Pure articulated part animation.'),b=html.indexOf('/* Screen-space card selection',a);\nconst rig=new Function('module',html.slice(a,b)+';return module.exports')({exports:{}});\nlet frames=0,vertices=0,minClearance=Infinity,maxStep=0;\nfor(let player=0;player<4;player++)for(const paired of [false,true])for(const pile of [0,5,11]){\n const target=rig.pileSlot(pile),f={from:[-2.48,.16,-.4],receive:[1.1,.16,1.7],to:target.p,rot:3.1,endRot:-2.8,pileRot:target.rot,mateRot:1.9,mateFrom:[.8,.16,1.6],player,card:17,paired,mate:30};\n let prev;\n for(let j=0;j<=1000;j++){\n  const pose=rig.contactFlightPose(f,j/1000);frames++;\n  for(const d of [pose.drawn,pose.mate])if(d){\n   for(let k=0;k<=24;k++)for(const y of [-.011,.011]){\n    const z=k/24-.5,wy=d.p[1]+Math.cos(d.rx)*(y+d.bend*(1-4*z*z))-.8*z*Math.sin(d.rx);\n    minClearance=Math.min(minClearance,wy-.1215);assert(wy>=.1245-1e-9);vertices++;\n   }\n   if(player!==0)assert.equal(d.face,-1);\n  }\n  if(prev){const step=Math.hypot(...pose.drawn.p.map((x,i)=>x-prev.drawn.p[i]));assert(step<.04);maxStep=Math.max(step,maxStep);}prev=pose;\n }\n const end=rig.contactFlightPose(f,1);\n assert(Math.hypot(...end.drawn.p.map((x,i)=>x-(paired?f.to:f.receive)[i]))<1e-10);\n if(paired){assert(Math.hypot(...end.mate.p.map((x,i)=>x-rig.pileSlot(pile,true).p[i]))<1e-10);assert.equal(end.drawn.rx,player===0?Math.PI:0);assert(Math.abs(end.mate.rx-(player===0?Math.PI:0))<1e-10);}\n}\nfor(let p=0;p<12;p++){assert(Math.abs(rig.pileSlot(p,true).p[1]-rig.pileSlot(p).p[1]-.023)<1e-12);if(p<11)assert(rig.pileSlot(p+1).p[1]-rig.pileSlot(p,true).p[1]>.018);}\nlet capacityCases=0;for(let pairs=0;pairs<=26;pairs++){let handCards=53-2*pairs;assert(handCards+2*Math.min(12,pairs)<=54);if(pairs>0)assert(handCards+2+2*Math.min(11,pairs-1)<=54);capacityCases++;}\nassert.match(html,/NoirRig\\.contactFlightPose\\(flight,t\\)/);assert.match(html,/NoirRig\\.cardContactHeight\\(dp\\[1\\],dx,db\\)/);assert.match(html,/flightPoint\\|\\|\\(actor\\?flight.from:flight.receive\\)/);\nconsole.log(JSON.stringify({frames,vertices,minClearance,maxStep,capacityCases,concealedCPUArtwork:true,meshContactModel:true,realGPU:false}));\n",str(p)],check=True)
+
+"""Two-bone arm skinning for existing meshes; no source geometry or textures changed."""
+from pathlib import Path
+import hashlib,sys
+p=Path(sys.argv[1]);raw=p.read_bytes()
+assert hashlib.sha256(raw).hexdigest()=='2528d8166905c5372f615960536e78d3fd85e5e248491d78591d91069d4b02ef'
+s=raw.decode()
+def sub(a,b):
+ global s
+ assert s.count(a)==1,(a[:100],s.count(a))
+ s=s.replace(a,b)
+helper="""// Derive elbow pivots and smooth skin weights from existing arm geometry at load only.
+function armSkin(data,base){
+ const indices=new Uint8Array(base.length/4),arms=new Map();let count=data.parts.length;
+ for(let j=0;j<data.parts.length;j++){
+  const p=data.parts[j],start=p.start*8,end=(p.start+p.count)*8;
+  const arm=(p.group==='armL'||p.group==='armR')&&count<12;
+  let lo=p.pivot[1],hi=lo;
+  if(arm)for(let k=start;k<end;k+=8){lo=Math.min(lo,base[k+1]);hi=Math.max(hi,base[k+1]);}
+  const length=hi-lo;
+  let child=null;
+  if(arm&&length>.0001){
+   let x=0,z=0,n=0;
+   for(let k=start;k<end;k+=8)if(base[k+1]<lo+.28*length){x+=base[k];z+=base[k+2];n++;}
+   if(n){child={index:count++,pivot:[(p.pivot[0]+x/n)*.5,hi-.52*length,(p.pivot[2]+z/n)*.5]};arms.set(p,child);}
+  }
+  for(let k=start;k<end;k+=8){
+   const i=k/4;indices[i]=j+16*(child?.index??j);
+   indices[i+1]=child?Math.round(255*smooth(((hi-base[k+1])/length-.32)/.43)):0;
+  }
+ }
+ return {indices,arms,count};
+}
+"""
+sub("function motion(data,base,t,mode=",helper+"function motion(data,base,t,mode=")
+sub("palette.length!==data.parts.length*16","palette.length!==(context?.skin?.count??data.parts.length)*16")
+sub("const out=palette?null:target||new Float32Array(base.length);let jointIndex=0;","const out=palette?null:target||new Float32Array(base.length);let jointIndex=0;const skin=context?.skin;")
+sub("if(palette){palette.set([r[0],r[3],r[6],0,r[1],r[4],r[7],0,r[2],r[5],r[8],0,tx,ty,tz,1],jointIndex++*16);continue;}","""// Forearm follows the shoulder hierarchy. Only active card gestures bend the elbow.
+  const child=skin?.arms.get(part),bend=child&&context?.reach?-.32*clamp(Math.abs((g==='armL'?context.reach.left:context.reach.right).rx)/.65):0;
+  let rr=r,xx=tx,yy=ty,zz=tz;
+  if(child&&bend!==0){
+   const e=matrix(bend,0),q=child.pivot;
+   rr=multiply(r,e);
+   xx+=r[0]*q[0]+r[1]*q[1]+r[2]*q[2]-rr[0]*q[0]-rr[1]*q[1]-rr[2]*q[2];
+   yy+=r[3]*q[0]+r[4]*q[1]+r[5]*q[2]-rr[3]*q[0]-rr[4]*q[1]-rr[5]*q[2];
+   zz+=r[6]*q[0]+r[7]*q[1]+r[8]*q[2]-rr[6]*q[0]-rr[7]*q[1]-rr[8]*q[2];
+  }
+  if(palette){
+   palette.set([r[0],r[3],r[6],0,r[1],r[4],r[7],0,r[2],r[5],r[8],0,tx,ty,tz,1],jointIndex++*16);
+   if(child)palette.set([rr[0],rr[3],rr[6],0,rr[1],rr[4],rr[7],0,rr[2],rr[5],rr[8],0,xx,yy,zz,1],child.index*16);
+   continue;
+  }""")
+sub("if(r[0]===1&&r[4]===1","if(!bend&&r[0]===1&&r[4]===1")
+sub("out[k+6]=base[k+6];out[k+7]=base[k+7];}","""if(child&&bend!==0){
+    const w=skin.indices[k/4+1]/255;
+    if(w){
+     out[k]+=(rr[0]*x+rr[1]*y+rr[2]*z+xx-out[k])*w;
+     out[k+1]+=(rr[3]*x+rr[4]*y+rr[5]*z+yy-out[k+1])*w;
+     out[k+2]+=(rr[6]*x+rr[7]*y+rr[8]*z+zz-out[k+2])*w;
+     out[k+3]+=(rr[0]*nx+rr[1]*ny+rr[2]*nz-out[k+3])*w;
+     out[k+4]+=(rr[3]*nx+rr[4]*ny+rr[5]*nz-out[k+4])*w;
+     out[k+5]+=(rr[6]*nx+rr[7]*ny+rr[8]*nz-out[k+5])*w;
+     const len=Math.hypot(out[k+3],out[k+4],out[k+5])||1;
+     out[k+3]/=len;out[k+4]/=len;out[k+5]/=len;
+    }
+   }
+   out[k+6]=base[k+6];out[k+7]=base[k+7];}""")
+sub("const api={decode,motion,","const api={decode,armSkin,motion,")
+sub("layout(location=7) in float aPart;","layout(location=7) in vec2 aPart;")
+sub("mat4 joint=uRig[int(aPart+.5)];position=(joint*vec4(aP,1.)).xyz;normal=mat3(joint)*aN;","mat4 joint=uRig[int(mod(aPart.x,16.))];position=(joint*vec4(aP,1.)).xyz;normal=mat3(joint)*aN;if(aPart.y>0.){mat4 child=uRig[int(floor(aPart.x/16.))];float w=aPart.y/255.;position=mix(position,(child*vec4(aP,1.)).xyz,w);normal=mix(normal,mat3(child)*aN,w);}")
+sub("""enableRig(o,parts){
+ if(!this.rigGPU||!parts.length||parts.length>12)return false;
+ const indices=new Uint8Array(o.mesh.count);let cursor=0;
+ for(let i=0;i<parts.length;i++){const q=parts[i];if(q.start!==cursor||!Number.isInteger(q.count)||q.count<=0||cursor+q.count>indices.length)return false;indices.fill(i,cursor,cursor+q.count);cursor+=q.count;}
+ if(cursor!==indices.length)return false;""","""enableRig(o,parts){
+ const skin=o.skin;
+ if(!this.rigGPU||!parts.length||!skin||skin.count>12)return false;
+ const indices=skin.indices;let cursor=0;
+ for(let i=0;i<parts.length;i++){const q=parts[i];if(q.start!==cursor||!Number.isInteger(q.count)||q.count<=0||cursor+q.count>o.mesh.count)return false;cursor+=q.count;}
+ if(cursor!==o.mesh.count||indices.length!==cursor*2)return false;""")
+sub("g.vertexAttribPointer(7,1,g.UNSIGNED_BYTE,false,1,0)","g.vertexAttribPointer(7,2,g.UNSIGNED_BYTE,false,2,0)")
+sub("o.rigPalette=new Float32Array(parts.length*16);for(let i=0;i<parts.length;i++)","o.rigPalette=new Float32Array(skin.count*16);for(let i=0;i<skin.count;i++)")
+sub("o.base=verts;o.mode='idle'","o.base=verts;o.skin=NoirRig.armSkin(a,verts);o.mode='idle'")
+sub("if(!e.gl){const key=mode+':'+time","context={...context,skin:o.skin};\n if(!e.gl){const key=mode+':'+time")
+p.write_bytes(s.encode());print('skin candidate',hashlib.sha256(p.read_bytes()).hexdigest())
+
+subprocess.run(["node","-e","const fs=require('node:fs'),assert=require('node:assert/strict'),crypto=require('node:crypto');\nconst html=fs.readFileSync(process.argv[1],'utf8'),a=html.indexOf('/* Pure articulated part animation.'),b=html.indexOf('/* Screen-space card selection',a);\nconst rig=new Function('module',html.slice(a,b)+';return module.exports')({exports:{}});\nconst s=html.indexOf('globalThis.NoirCharacters=')+'globalThis.NoirCharacters='.length,z=html.indexOf('</script>',s),models=new Function('return '+html.slice(s,z).trim().replace(/;\\s*$/,''))();\nlet joints=0,poses=0,values=0,maxError=0,maxNormalError=0,changed=0,paletteBytes=0,weightBytes=0,restChecks=0;\nconst mul=(m,v,dir=false)=>[0,1,2].map(c=>m[c]*v[0]+m[c+4]*v[1]+m[c+8]*v[2]+(dir?0:m[c+12]));\nconst norm=v=>{const l=Math.hypot(...v)||1;return v.map(x=>x/l)};\nfor(const [name,data] of Object.entries(models)){\n const base=rig.decode(data),sha=crypto.createHash('sha256').update(Buffer.from(base.buffer)).digest('hex'),skin=rig.armSkin(data,base),palette=new Float32Array(skin.count*16);\n assert.equal(skin.count,data.parts.length+(name==='thief'?0:2));assert(skin.count<=12);joints+=skin.count;paletteBytes+=palette.byteLength;weightBytes+=skin.indices.byteLength;\n for(const part of data.parts){const seen=new Map();for(let k=part.start*8;k<(part.start+part.count)*8;k+=8){const packed=skin.indices[k/4],w=skin.indices[k/4+1];assert((packed&15)<skin.count&&(packed>>4)<skin.count);if(!skin.arms.has(part))assert.equal(w,0);const key=base.slice(k,k+3).join(',');if(seen.has(key))assert.equal(seen.get(key),w);else seen.set(key,w);}}\n for(const t of [0,.2,.4,.65,.82,1])for(const yaw of [-.42,0,.42])for(const role of ['draw','offer']){\n  const reach=rig.reachMotion(name,role,t,true,yaw),ctx={yaw,gesture:reach.gesture,reach,reachLoop:.3},mode=role==='draw'?'draw':'react';\n  const original=rig.motion(data,base,t,mode,name,ctx),actual=rig.motion(data,base,t,mode,name,{...ctx,skin});\n  rig.motion(data,base,t,mode,name,{...ctx,skin},null,palette);\n  for(const part of data.parts)for(let k=part.start*8;k<(part.start+part.count)*8;k+=8){\n   const packed=skin.indices[k/4],w=skin.indices[k/4+1]/255,m=palette.subarray((packed&15)*16,(packed&15)*16+16),n=palette.subarray((packed>>4)*16,(packed>>4)*16+16);\n   const va=mul(m,base.subarray(k,k+3)),vb=mul(n,base.subarray(k,k+3)),na=mul(m,base.subarray(k+3,k+6),true),nb=mul(n,base.subarray(k+3,k+6),true),nn=norm(na.map((v,i)=>v+(nb[i]-v)*w)),an=norm(actual.subarray(k+3,k+6));\n   for(let i=0;i<3;i++){\n    const err=Math.abs(va[i]+(vb[i]-va[i])*w-actual[k+i]);assert(err<1e-6);maxError=Math.max(maxError,err);values++;\n    const ne=Math.abs(nn[i]-an[i]);assert(ne<1e-6);maxNormalError=Math.max(maxNormalError,ne);\n    if(!skin.arms.has(part)||t===0||t===1){assert.equal(actual[k+i],original[k+i]);restChecks++;}\n    else if(Math.abs(actual[k+i]-original[k+i])>1e-5)changed++;\n   }\n   assert.equal(actual[k+6],base[k+6]);assert.equal(actual[k+7],base[k+7]);\n  }\n  poses++;\n }\n assert.equal(crypto.createHash('sha256').update(Buffer.from(base.buffer)).digest('hex'),sha);\n}\nassert(changed>0);\nassert.match(html,/layout\\(location=7\\) in vec2 aPart/);\nassert.match(html,/vertexAttribPointer\\(7,2,g.UNSIGNED_BYTE,false,2,0\\)/);\nassert.match(html,/context=\\{\\.\\.\\.context,skin:o.skin\\}/);\nconsole.log(JSON.stringify({models:3,extraElbowJoints:4,joints,poses,values,restChecks,changed,maxError,maxNormalError,paletteBytes,weightBytes,sourceMeshAndUVPreserved:true,actualGpu:false}));\n",str(p)],check=True)
