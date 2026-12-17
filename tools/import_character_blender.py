@@ -11,7 +11,7 @@ import numpy as np
 def args():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('source',type=Path);p.add_argument('output',type=Path)
-    p.add_argument('--groups',type=Path);p.add_argument('--tile',type=int,choices=[256,512,1024],default=512)
+    p.add_argument('--groups',type=Path);p.add_argument('--skin',action='store_true',help='export one armature and sampled active timeline');p.add_argument('--clip',choices=['idle','draw','react','win','loss'],default='idle');p.add_argument('--clip-start',type=float);p.add_argument('--clip-end',type=float);p.add_argument('--fps',type=int,choices=[15,24,30,60],default=30);p.add_argument('--tile',type=int,choices=[256,512,1024],default=512)
     return p.parse_args(sys.argv[sys.argv.index('--')+1:])
 
 def png(rgb):
@@ -97,9 +97,18 @@ def main():
     valid_groups={'head','body','leaf','prop','propLeaf','bundle','armL','armR','legL','legR','static'}
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.import_scene.gltf(filepath=str(a.source.resolve()))
-    objects=sorted([o for o in bpy.context.scene.objects if o.type=='MESH'],key=lambda o:o.name)
+    objects=sorted([o for o in bpy.context.scene.objects if o.type=='MESH' and o.visible_get()],key=lambda o:o.name)
     if not 1<=len(objects)<=64:raise ValueError('Mesh-object count must be 1..64; merge/split in Blender first')
     if set(config)-{o.name for o in objects}:raise ValueError('Unknown object in groups mapping')
+    scene=bpy.context.scene;armatures=[o for o in scene.objects if o.type=='ARMATURE']
+    arm=None;boneids={};weightrows=[]
+    if a.skin:
+        if len(armatures)!=1:raise ValueError('Skinned import requires exactly one armature')
+        arm=armatures[0]
+        if len(arm.data.bones)>63:raise ValueError('Maximum 63 imported bones plus identity joint')
+        boneids={b.name:i+1 for i,b in enumerate(arm.data.bones)}
+        arm.data.pose_position='REST';bpy.context.view_layer.update()
+        bindworld=arm.matrix_world.copy()
     deps=bpy.context.evaluated_depsgraph_get();records=[];materials=[];warnings=set();count=0
     for o in objects:
         eo=o.evaluated_get(deps);mesh=eo.to_mesh()
@@ -110,6 +119,9 @@ def main():
             if count>200000:raise ValueError('Vertex budget exceeded: decimate mesh first')
             uv=mesh.uv_layers.active
             rows=[];matids=[]
+            skinned=arm is not None and any(m.type=='ARMATURE' and m.object==arm for m in o.modifiers)
+            if skinned and len(mesh.vertices)!=len(o.data.vertices):raise ValueError('Apply topology-changing modifiers before skin import')
+            groups={g.index:boneids.get(g.name,0) for g in o.vertex_groups}
             for tri in mesh.loop_triangles:
                 mat=mesh.materials[tri.material_index] if tri.material_index<len(mesh.materials) else None
                 if mat not in materials:materials.append(mat)
@@ -120,10 +132,17 @@ def main():
                     length=np.linalg.norm(n);n=n/max(length,1e-12)
                     u,vv=uv.data[li].uv if uv else (.5,.5)
                     rows.append([*v,*n,float(u),float(vv)]);matids.append(materials.index(mat))
+                    if arm:
+                        inf=sorted([(groups.get(g.group,0),g.weight) for g in mesh.vertices[vi].groups if skinned and groups.get(g.group,0)>0 and g.weight>0],key=lambda x:-x[1])[:4]
+                        if not inf:inf=[(0,1.)]
+                        ids=[j for j,w in inf]+[0]*(4-len(inf));ws=np.array([w for j,w in inf],np.float64);ws*=255/ws.sum()
+                        quant=np.floor(ws).astype(int);left=255-int(quant.sum())
+                        for ix in np.argsort(-(ws-quant))[:left]:quant[ix]+=1
+                        weightrows.append(ids+quant.tolist()+[0]*(4-len(inf)))
             records.append((o.name,np.asarray(rows,dtype=np.float64),np.asarray(matids),xyz(world.translation),bool(uv)))
         finally:eo.to_mesh_clear()
     if not records:raise ValueError('No triangles')
-    if any(o.type=='ARMATURE' for o in bpy.context.scene.objects):warnings.add('Source skeleton/animation not transferred; evaluated mesh pose only')
+    if armatures and not arm:warnings.add('Source skeleton/animation not transferred unless --skin is supplied')
     allpos=np.concatenate([r[1][:,:3] for r in records]);lo=allpos.min(0);hi=allpos.max(0);height=hi[1]-lo[1];center=(lo+hi)/2
     if not np.isfinite(allpos).all() or height<=1e-8:raise ValueError('Invalid or zero-height model')
     grid=math.ceil(math.sqrt(len(materials)));tile=min(a.tile,2048//grid-4);stride=tile+4;size=grid*stride
@@ -152,6 +171,35 @@ def main():
     data={'vertices':base64.b64encode(np.concatenate(out).tobytes()).decode(),'parts':parts,'texture':'data:image/png;base64,'+base64.b64encode(png(atlas)).decode()}
     data.update({'normalMap':'data:image/png;base64,'+base64.b64encode(png(normalAtlas)).decode(),'roughnessMap':'data:image/png;base64,'+base64.b64encode(png(mrAtlas)).decode(),'materialPacking':'gltf-mr-v1','meanRoughness':float(np.mean(roughMeans)),'meanMetallic':float(np.mean(metalMeans))})
     if any(len(data[k])>8000000 for k in ('texture','normalMap','roughnessMap')):raise ValueError('Atlas too large; use --tile 256')
+    if arm:
+        from mathutils import Matrix
+        if cursor>50000:raise ValueError('CPU skinning budget of 50,000 expanded vertices exceeded')
+        # world Blender -> normalized engine coordinates (x,z,-y).
+        n=Matrix(((1/height,0,0,-center[0]/height),(0,0,1/height,-center[1]/height),(0,-1/height,0,-center[2]/height),(0,0,0,1)))
+        invn=n.inverted();invbind=bindworld.inverted()
+        restinv={b.name:b.matrix_local.inverted() for b in arm.data.bones}
+        arm.data.pose_position='POSE';bpy.context.view_layer.update()
+        active=arm.animation_data.action if arm.animation_data else None
+        default_start,default_end=active.frame_range if active else (scene.frame_start,scene.frame_end)
+        start=default_start if a.clip_start is None else a.clip_start
+        end=default_end if a.clip_end is None else a.clip_end
+        if end<=start:raise ValueError('Animation timeline must contain at least two frames')
+        scenefps=scene.render.fps/scene.render.fps_base
+        seconds=(end-start)/scenefps
+        frames=math.ceil(seconds*a.fps)+1
+        if frames>601:raise ValueError('Clip too long; choose a shorter frame range')
+        matrices=[]
+        for k in range(frames):
+            f=start+(end-start)*k/(frames-1);whole=math.floor(f);scene.frame_set(whole,subframe=f-whole)
+            evaluated=arm.evaluated_get(bpy.context.evaluated_depsgraph_get());world=evaluated.matrix_world
+            matrices.extend(np.eye(4,dtype='<f4').T.flatten())
+            for bone in arm.data.bones:
+                m=n@world@evaluated.pose.bones[bone.name].matrix@restinv[bone.name]@invbind@invn
+                matrices.extend(np.asarray(m,dtype='<f4').T.flatten())
+        encoded=np.asarray(matrices,dtype='<f4')
+        if not np.isfinite(encoded).all() or (abs(encoded)>100).any():raise ValueError('Unbounded skeletal transform')
+        data['rig']={'schema':1,'joints':['identity']+[b.name for b in arm.data.bones],'weights':base64.b64encode(np.asarray(weightrows,dtype=np.uint8).tobytes()).decode(),'clips':{a.clip:{'duration':seconds,'frames':frames,'matrices':base64.b64encode(encoded.tobytes()).decode()}}}
+        warnings.add('Skinned clip sampled from active Blender timeline; no morph targets or raw animation graph exported')
     a.output.write_text(json.dumps(data,separators=(',',':'),allow_nan=False),encoding='utf-8')
     print('NOIR_IMPORT '+json.dumps({'vertices':cursor,'triangles':cursor//3,'parts':len(parts),'materials':len(materials),'atlas':[size,size],'normalizedHeight':1,'warnings':sorted(warnings),'output':str(a.output)},ensure_ascii=False))
 
