@@ -1062,3 +1062,49 @@ sub('shadow(N,L):1.;vec3 col=base*(vec3(.12,.13,.17)+vec3(.15,.12,.08)*max(N.y,0
 p.write_bytes(s.encode());print('lighting candidate',hashlib.sha256(p.read_bytes()).hexdigest())
 
 subprocess.run(["node","-e","const fs=require('node:fs'),assert=require('node:assert/strict'),crypto=require('node:crypto');\nconst html=fs.readFileSync(process.argv[1],'utf8');\nconst shader=html.match(/const FS=`([\\s\\S]*?)`;/)[1],low=html.match(/const ECONOMY_FS=`([\\s\\S]*?)`;/)[1];\nassert.equal(crypto.createHash('sha256').update(low).digest('hex'),'c44eb83c22b066b0ab43a6ccd375e0a4dc613d8a149afb9df6a5ffca077a2d8e');\nfor(const token of ['center=floor(q)+.5,f=q-center','lo=.5-f,hi=.5+f','a+=wx*wy','a*.25','shadow(Ng,L)','vec3 Ng=N','max(-Ng.y,0.)','smoothstep(0.,2.,edge)','clamp(dot(Ng,L),0.,1.)'])assert(shader.includes(token),token);\nconst shadow=shader.slice(shader.indexOf('float shadow('),shader.indexOf('// Material-invariant'));\nassert.equal((shadow.match(/texture\\(uDepth/g)||[]).length,1);\nassert(shadow.includes('for(int x=-1;x<=1;x++)for(int y=-1;y<=1;y++)'));\nconst weights=q=>{const c=Math.floor(q)+.5,f=q-c;return [.5-f,1,.5+f]};\nfunction pcf(x,y,sample){let sum=0,wx=weights(x),wy=weights(y);for(let i=-1;i<=1;i++)for(let j=-1;j<=1;j++)sum+=wx[i+1]*wy[j+1]*sample(Math.floor(x)+i,Math.floor(y)+j);return sum/4;}\nlet cases=0,maxJump=0;\nconst sample=(x,y)=>((Math.imul(x,73856093)^Math.imul(y,19349663))>>>0)%7<3?1:0;\nfor(let i=0;i<128;i++)for(let j=0;j<128;j++){\n const x=i/16,y=j/16,v=pcf(x,y,sample),eps=1e-7;\n assert(v>=0&&v<=1);assert.equal(pcf(x,y,()=>0),0);assert.equal(pcf(x,y,()=>1),1);\n assert(Math.abs(weights(x).reduce((a,b)=>a+b)-2)<1e-12);\n if(i%16===0)maxJump=Math.max(maxJump,Math.abs(pcf(x-eps,y,sample)-pcf(x+eps,y,sample)));\n if(j%16===0)maxJump=Math.max(maxJump,Math.abs(pcf(x,y-eps,sample)-pcf(x,y+eps,sample)));\n cases++;\n}\nassert(maxJump<1e-6);\nconst bias=d=>Math.max(.0015*(1-Math.min(1,Math.max(0,d))),.0006);\nfor(let i=-100;i<100;i++)assert(bias(i/100)>=bias((i+1)/100));\nconst smooth=(e,x)=>{let t=Math.max(0,Math.min(1,x/e));return t*t*(3-2*t)};\nassert.equal(smooth(2,0),0);assert.equal(smooth(2,2),1);\nassert(smooth(2,1e-6)<1e-10);\nconsole.log(JSON.stringify({test:'shadow sampling numeric model + shader source assertions',cases,maxJump,depthTaps:9,economyUnchanged:true,realGpuVisualVerified:false}));\n",str(p)],check=True)
+
+"""Card/table contact constraints, continuous two-card pile, visible-point reach."""
+from pathlib import Path
+import hashlib,sys
+p=Path(sys.argv[1]);raw=p.read_bytes()
+assert hashlib.sha256(raw).hexdigest()=='70cfd6ca09a8e0d824a53aa245b9d0ce6894c00c09a268d1d751c99c974e606e'
+s=raw.decode()
+def sub(a,b):
+ global s
+ assert s.count(a)==1,(a[:100],s.count(a))
+ s=s.replace(a,b)
+helper="""// Table contact is derived from the actual 0.80 x 0.018 card mesh and felt surface y=.1215.
+// Smooth positive-part preserves the original curve away from contact and avoids a sharp velocity change.
+function cardContactHeight(y,rx,bend){
+ const c=Math.cos(rx),sn=Math.sin(rx),floor=.1215+.003+.011*Math.abs(c)+.4*Math.abs(sn)+Math.max(0,-bend*c);
+ const d=floor-y,e=.012;
+ return y+(d<=-e?0:d>=e?d:(d+e)*(d+e)/(4*e));
+}
+function pileSlot(i,top=false){
+ return {p:[.02+i*.007,.15+i*.046+(top?.023:0),.04],rot:i*.10};
+}
+function contactFlightPose(f,t){
+ const pose=cardFlightPose(f,t),u=clamp(t);
+ if(f.paired&&u>=.65){
+  const q=clamp((u-.65)/.35);
+  // Turn player-visible artwork down while travelling; CPU backs remain concealed throughout.
+  if(f.player===0){
+   pose.drawn.rx+=Math.PI*smooth((q-.04)/.75);
+   pose.mate.rx+=Math.PI*smooth((q-.15)/.72);
+  }
+ }
+ for(const d of [pose.drawn,pose.mate])if(d)d.p[1]=cardContactHeight(d.p[1],d.rx,d.bend);
+ return pose;
+}
+"""
+sub('function lookYaw(origin,rotation,target){',helper+'function lookYaw(origin,rotation,target){')
+sub('choreography,cardFlightPose,lookYaw','choreography,cardFlightPose,contactFlightPose,cardContactHeight,pileSlot,lookYaw')
+sub('NoirRig.cardFlightPose(flight,Math.max(0,Math.min(1,(t-flight.start)/flight.duration))).drawn.p','NoirRig.contactFlightPose(flight,Math.max(0,Math.min(1,(t-flight.start)/flight.duration))).drawn.p')
+sub('actor?flight.from:flight.receive),gesture=ch.gesture','flightPoint||(actor?flight.from:flight.receive)),gesture=ch.gesture')
+sub('db=.055*Math.sin(Math.PI*t);','db=.055*Math.sin(Math.PI*t);dp[1]=NoirRig.cardContactHeight(dp[1],dx,db);')
+sub('let pile=Math.min(12,state.discard.length/2-(flight?.paired?1:0));for(let i=0;i<pile;i++)place(pool[n++],[.02+i*.007,.15+i*.019,.04],i*.10,-1);','let pile=Math.min(flight?.paired?11:12,state.discard.length/2-(flight?.paired?1:0));for(let i=0;i<pile;i++)for(const top of [false,true]){const sl=NoirRig.pileSlot(i,top);place(pool[n++],sl.p,sl.rot,-1);}')
+sub('pose=NoirRig.cardFlightPose(flight,t),ch=pose.ch','pose=NoirRig.contactFlightPose(flight,t),ch=pose.ch')
+sub('to:[.02+pileIndex*.007,.15+pileIndex*.019,.04],pileRot:pileIndex*.10','to:NoirRig.pileSlot(pileIndex).p,pileRot:NoirRig.pileSlot(pileIndex).rot')
+p.write_bytes(s.encode());print('card contact candidate',hashlib.sha256(p.read_bytes()).hexdigest())
+
+subprocess.run(["node","-e","const fs=require('node:fs'),assert=require('node:assert/strict');const html=fs.readFileSync(process.argv[1],'utf8'),a=html.indexOf('/* Pure articulated part animation.'),b=html.indexOf('/* Screen-space card selection',a);\nconst rig=new Function('module',html.slice(a,b)+';return module.exports')({exports:{}});\nlet frames=0,vertices=0,minClearance=Infinity,maxStep=0;\nfor(let player=0;player<4;player++)for(const paired of [false,true])for(const pile of [0,5,11]){\n const target=rig.pileSlot(pile),f={from:[-2.48,.16,-.4],receive:[1.1,.16,1.7],to:target.p,rot:3.1,endRot:-2.8,pileRot:target.rot,mateRot:1.9,mateFrom:[.8,.16,1.6],player,card:17,paired,mate:30};\n let prev;\n for(let j=0;j<=1000;j++){\n  const pose=rig.contactFlightPose(f,j/1000);frames++;\n  for(const d of [pose.drawn,pose.mate])if(d){\n   for(let k=0;k<=24;k++)for(const y of [-.011,.011]){\n    const z=k/24-.5,wy=d.p[1]+Math.cos(d.rx)*(y+d.bend*(1-4*z*z))-.8*z*Math.sin(d.rx);\n    minClearance=Math.min(minClearance,wy-.1215);assert(wy>=.1245-1e-9);vertices++;\n   }\n   if(player!==0)assert.equal(d.face,-1);\n  }\n  if(prev){const step=Math.hypot(...pose.drawn.p.map((x,i)=>x-prev.drawn.p[i]));assert(step<.04);maxStep=Math.max(step,maxStep);}prev=pose;\n }\n const end=rig.contactFlightPose(f,1);\n assert(Math.hypot(...end.drawn.p.map((x,i)=>x-(paired?f.to:f.receive)[i]))<1e-10);\n if(paired){assert(Math.hypot(...end.mate.p.map((x,i)=>x-rig.pileSlot(pile,true).p[i]))<1e-10);assert.equal(end.drawn.rx,player===0?Math.PI:0);assert(Math.abs(end.mate.rx-(player===0?Math.PI:0))<1e-10);}\n}\nfor(let p=0;p<12;p++){assert(Math.abs(rig.pileSlot(p,true).p[1]-rig.pileSlot(p).p[1]-.023)<1e-12);if(p<11)assert(rig.pileSlot(p+1).p[1]-rig.pileSlot(p,true).p[1]>.018);}\nlet capacityCases=0;for(let pairs=0;pairs<=26;pairs++){let handCards=53-2*pairs;assert(handCards+2*Math.min(12,pairs)<=54);if(pairs>0)assert(handCards+2+2*Math.min(11,pairs-1)<=54);capacityCases++;}\nassert.match(html,/NoirRig\\.contactFlightPose\\(flight,t\\)/);assert.match(html,/NoirRig\\.cardContactHeight\\(dp\\[1\\],dx,db\\)/);assert.match(html,/flightPoint\\|\\|\\(actor\\?flight.from:flight.receive\\)/);\nconsole.log(JSON.stringify({frames,vertices,minClearance,maxStep,capacityCases,concealedCPUArtwork:true,meshContactModel:true,realGPU:false}));\n",str(p)],check=True)
