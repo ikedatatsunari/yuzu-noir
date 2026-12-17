@@ -14,7 +14,9 @@ payload=json.loads(a.pack.read_text(encoding='utf-8'))
 if not isinstance(payload,dict):p.error('pack must be an object')
 start=html.index('/* NOIR Cast Pack v1.')
 end=html.index("(function(){'use strict';\nconst R=NoirRules",start)
-validator=html[start:end]+"""
+skin_start=html.find('/* NOIR Imported Skin v1:')
+skin=html[skin_start:start]+"\nglobalThis.NoirSkin=module.exports;\n" if skin_start>=0 else ""
+validator=skin+html[start:end]+"""
 const fs=require('node:fs');
 module.exports.compile(JSON.parse(fs.readFileSync(0,'utf8')),{thief:{},yuzuko:{},tomao:{}});
 """
