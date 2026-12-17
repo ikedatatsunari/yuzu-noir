@@ -27,11 +27,11 @@ The coordinate mapping is Blender (x,y,z) to engine (x,z,-y).
 
 ## Limits and open work
 
-- Mesh triangles, normals, UVs and base color (single atlas with edge padding) are exported.
+- Mesh triangles, normals, UVs and three aligned atlases (base color, tangent normal, metallic/roughness) are exported. Packed MR uses green=roughness, blue=metallic, with glTF scalar factors applied. The GPU high-quality shader uses both; economy/CPU use simple average roughness/metallic approximations (CPU does not shade metallic per pixel).
 - 64 mesh objects, 16 materials, 200,000 expanded triangle vertices per model.
 - More than 12 engine joints use CPU deformation. Imported armature/animation clips
   are currently NOT transferred. Arbitrary weighted rigs, morph targets, material
-  layers, transparency, normal/roughness/metallic maps and animated glTF nodes need
+  layers, transparency, occlusion/emission maps and animated glTF nodes need
   a separate importer stage. Bake or simplify complex shader graphs and repeating UVs.
 - Validated file data is not a substitute for visual, rig, and performance acceptance.
 - Generated and third-party models must be licensed before commercial publication.
@@ -42,5 +42,5 @@ The coordinate mapping is Blender (x,y,z) to engine (x,z,-y).
 
 The test generates an original fixture in Blender, converts it and optionally other
 models, tests normalized vertices, normals, UVs, reflected winding, PNG CRC and
-color orientation, then validates and embeds the resulting cast pack.
+color orientation, packed MR factors and normal strength, then validates and embeds the resulting cast pack.
 No actual browser frame or FPS is measured by this test.
