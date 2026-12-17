@@ -21,8 +21,13 @@ helpers="""function cachedModel(o){
 function budgetStep(b,fps,p95){
  let next={...b};
  const slow=fps<42||p95>32,fast=fps>56&&p95<23;
+ // Severe overload: prioritize responsiveness before slow scale stepping.
+ // Require both low FPS and large frame intervals to avoid a single spike.
+ const critical=fps<12&&p95>100;
  next.good=fast?b.good+1:0;next.bad=slow?b.bad+1:0;
- if(next.bad>=2){
+ if(!b.economy&&(critical||(next.bad>=2&&fps<30&&p95>45))){
+  next.scale=Math.min(b.scale,.65);next.economy=true;next.bad=0;
+ }else if(next.bad>=2){
   next.scale=Math.max(.45,Math.round((b.scale-.10)*100)/100);
   if(next.scale<=.65&&fps<30)next.economy=true;
   next.bad=0;
