@@ -41,3 +41,13 @@ assert.equal(actual.scale,.45);assert.equal(actual.economy,true);
 assert.match(html,/e\.autoBudget=e\.stepBudget\(e\.autoBudget\|\|/);
 assert(!html.includes('e.autoBudget=budgetStep('));
 console.log('cross-scope adaptive budget regression: PASS');
+
+// Overload response: one critical window, two sustained slow windows, no single spike downgrade.
+const initial=()=>({scale:1,economy:false,good:0,bad:0});
+let overload=app(engine,initial(),8,150);assert(overload.economy);assert.equal(overload.scale,.65);
+overload=app(engine,initial(),24,72);assert(!overload.economy);
+overload=app(engine,overload,24,72);assert(overload.economy);assert.equal(overload.scale,.65);
+overload=app(engine,initial(),59,150);assert(!overload.economy);assert.equal(overload.scale,1);
+overload=app(engine,initial(),8,150);for(let i=0;i<2;i++)overload=app(engine,overload,60,16);assert(overload.economy);
+overload=app(engine,overload,60,16);assert(!overload.economy);
+console.log('critical and sustained overload response: PASS');
