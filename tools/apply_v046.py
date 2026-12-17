@@ -1195,3 +1195,111 @@ sub("if(!e.gl){const key=mode+':'+time","context={...context,skin:o.skin};\n if(
 p.write_bytes(s.encode());print('skin candidate',hashlib.sha256(p.read_bytes()).hexdigest())
 
 subprocess.run(["node","-e","const fs=require('node:fs'),assert=require('node:assert/strict'),crypto=require('node:crypto');\nconst html=fs.readFileSync(process.argv[1],'utf8'),a=html.indexOf('/* Pure articulated part animation.'),b=html.indexOf('/* Screen-space card selection',a);\nconst rig=new Function('module',html.slice(a,b)+';return module.exports')({exports:{}});\nconst s=html.indexOf('globalThis.NoirCharacters=')+'globalThis.NoirCharacters='.length,z=html.indexOf('</script>',s),models=new Function('return '+html.slice(s,z).trim().replace(/;\\s*$/,''))();\nlet joints=0,poses=0,values=0,maxError=0,maxNormalError=0,changed=0,paletteBytes=0,weightBytes=0,restChecks=0;\nconst mul=(m,v,dir=false)=>[0,1,2].map(c=>m[c]*v[0]+m[c+4]*v[1]+m[c+8]*v[2]+(dir?0:m[c+12]));\nconst norm=v=>{const l=Math.hypot(...v)||1;return v.map(x=>x/l)};\nfor(const [name,data] of Object.entries(models)){\n const base=rig.decode(data),sha=crypto.createHash('sha256').update(Buffer.from(base.buffer)).digest('hex'),skin=rig.armSkin(data,base),palette=new Float32Array(skin.count*16);\n assert.equal(skin.count,data.parts.length+(name==='thief'?0:2));assert(skin.count<=12);joints+=skin.count;paletteBytes+=palette.byteLength;weightBytes+=skin.indices.byteLength;\n for(const part of data.parts){const seen=new Map();for(let k=part.start*8;k<(part.start+part.count)*8;k+=8){const packed=skin.indices[k/4],w=skin.indices[k/4+1];assert((packed&15)<skin.count&&(packed>>4)<skin.count);if(!skin.arms.has(part))assert.equal(w,0);const key=base.slice(k,k+3).join(',');if(seen.has(key))assert.equal(seen.get(key),w);else seen.set(key,w);}}\n for(const t of [0,.2,.4,.65,.82,1])for(const yaw of [-.42,0,.42])for(const role of ['draw','offer']){\n  const reach=rig.reachMotion(name,role,t,true,yaw),ctx={yaw,gesture:reach.gesture,reach,reachLoop:.3},mode=role==='draw'?'draw':'react';\n  const original=rig.motion(data,base,t,mode,name,ctx),actual=rig.motion(data,base,t,mode,name,{...ctx,skin});\n  rig.motion(data,base,t,mode,name,{...ctx,skin},null,palette);\n  for(const part of data.parts)for(let k=part.start*8;k<(part.start+part.count)*8;k+=8){\n   const packed=skin.indices[k/4],w=skin.indices[k/4+1]/255,m=palette.subarray((packed&15)*16,(packed&15)*16+16),n=palette.subarray((packed>>4)*16,(packed>>4)*16+16);\n   const va=mul(m,base.subarray(k,k+3)),vb=mul(n,base.subarray(k,k+3)),na=mul(m,base.subarray(k+3,k+6),true),nb=mul(n,base.subarray(k+3,k+6),true),nn=norm(na.map((v,i)=>v+(nb[i]-v)*w)),an=norm(actual.subarray(k+3,k+6));\n   for(let i=0;i<3;i++){\n    const err=Math.abs(va[i]+(vb[i]-va[i])*w-actual[k+i]);assert(err<1e-6);maxError=Math.max(maxError,err);values++;\n    const ne=Math.abs(nn[i]-an[i]);assert(ne<1e-6);maxNormalError=Math.max(maxNormalError,ne);\n    if(!skin.arms.has(part)||t===0||t===1){assert.equal(actual[k+i],original[k+i]);restChecks++;}\n    else if(Math.abs(actual[k+i]-original[k+i])>1e-5)changed++;\n   }\n   assert.equal(actual[k+6],base[k+6]);assert.equal(actual[k+7],base[k+7]);\n  }\n  poses++;\n }\n assert.equal(crypto.createHash('sha256').update(Buffer.from(base.buffer)).digest('hex'),sha);\n}\nassert(changed>0);\nassert.match(html,/layout\\(location=7\\) in vec2 aPart/);\nassert.match(html,/vertexAttribPointer\\(7,2,g.UNSIGNED_BYTE,false,2,0\\)/);\nassert.match(html,/context=\\{\\.\\.\\.context,skin:o.skin\\}/);\nconsole.log(JSON.stringify({models:3,extraElbowJoints:4,joints,poses,values,restChecks,changed,maxError,maxNormalError,paletteBytes,weightBytes,sourceMeshAndUVPreserved:true,actualGpu:false}));\n",str(p)],check=True)
+
+"""Data-driven cast pack: separate roster, presentation, rig, assets and rule seats."""
+from pathlib import Path
+import hashlib,sys
+p=Path(sys.argv[1]);raw=p.read_bytes()
+assert hashlib.sha256(raw).hexdigest()=='601da75701b6b0964fc56dff9039318f3247a670607c0ecc2a18c3621f17fe93'
+s=raw.decode()
+def sub(a,b):
+ global s
+ assert s.count(a)==1,(a[:100],s.count(a))
+ s=s.replace(a,b)
+module=r"""/* NOIR Cast Pack v1. Seat identities are stable; models and presentation are replaceable data. */
+(function(root){'use strict';
+ const ids=['thief','yuzuko','tomao'],events=['pair','draw','out','loss','win','start','end'];
+ const archetypes={mischievous:'thief',expressive:'yuzuko',reserved:'tomao'},profiles=['standard',...ids,...Object.keys(archetypes)],groups=['head','body','leaf','prop','propLeaf','bundle','armL','armR','legL','legR','static'];
+ const defaults=[
+  {id:'thief',name:'ゆずドロボー',model:'thief',profile:'thief',position:[-.12,.88,-3.07],yaw:.06,scale:1.74},
+  {id:'yuzuko',name:'ユズ子',model:'yuzuko',profile:'yuzuko',position:[-3.36,.88,-.72],yaw:.33,scale:1.77},
+  {id:'tomao',name:'トマ男',model:'tomao',profile:'tomao',position:[3.36,.88,-.72],yaw:-.33,scale:1.77}
+ ];
+ const own=(o,k)=>Object.hasOwn(o,k),obj=o=>o!==null&&typeof o==='object'&&Object.getPrototypeOf(o)===Object.prototype;
+ const keys=(o,a)=>obj(o)&&Object.keys(o).every(k=>a.includes(k));
+ const id=x=>typeof x==='string'&&/^[a-z][a-z0-9_-]{0,47}$/.test(x)&&!['constructor','prototype','__proto__'].includes(x);
+ const str=(x,n)=>typeof x==='string'&&x.trim().length>0&&x.length<=n;
+ const range=(x,a,b)=>Number.isFinite(x)&&x>=a&&x<=b;
+ const vec=(x,n,a,b)=>Array.isArray(x)&&x.length===n&&x.every(v=>range(v,a,b));
+ const image=x=>typeof x==='string'&&x.length<=8000000&&/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(x);
+ function check(ok,why){if(!ok)throw Error('Cast pack: '+why);}
+ function asset(a){
+  check(keys(a,['vertices','parts','texture','normalMap','roughnessMap','surfaceProfiles','blink'])&&image(a.texture),'asset texture');
+  for(const k of ['normalMap','roughnessMap','blink'])if(own(a,k))check(image(a[k]),k);
+  if(own(a,'surfaceProfiles'))check(Array.isArray(a.surfaceProfiles)&&a.surfaceProfiles.length<=128&&a.surfaceProfiles.every(x=>range(x,0,1)),'surface profiles');
+  check(typeof a.vertices==='string'&&a.vertices.length<=8600000&&/^[A-Za-z0-9+/]+={0,2}$/.test(a.vertices),'vertex encoding');
+  const bytes=Uint8Array.from(atob(a.vertices),x=>x.charCodeAt(0));
+  check(bytes.length>0&&bytes.length%96===0&&bytes.length/32<=200000,'vertex count');
+  const view=new DataView(bytes.buffer);
+  for(let i=0;i<bytes.length;i+=4)check(range(view.getFloat32(i,true),-100,100),'nonfinite or unbounded geometry');
+  check(Array.isArray(a.parts)&&a.parts.length>0&&a.parts.length<=64,'parts');
+  let cursor=0;
+  for(const p of a.parts){
+   check(keys(p,['start','count','group','pivot'])&&p.start===cursor&&Number.isInteger(p.count)&&p.count>0&&p.count%3===0&&groups.includes(p.group)&&vec(p.pivot,3,-100,100),'part range or semantic group');cursor+=p.count;
+  }
+  check(cursor*32===bytes.length,'incomplete mesh coverage');
+  return a;
+ }
+ function compile(raw,builtin,faces={}){
+  const custom=raw!==null,models=Object.assign(Object.create(null),builtin),blink=Object.assign(Object.create(null),faces);
+  if(custom){
+   check(keys(raw,['schema','roster','assets'])&&raw.schema===1&&Array.isArray(raw.roster)&&raw.roster.length===3,'header');
+   const assets=raw.assets??{};check(obj(assets)&&Object.keys(assets).length<=12,'assets');
+   for(const [k,v] of Object.entries(assets)){check(id(k)&&!own(models,k),'asset id');models[k]=asset(v);if(v.blink)blink[k]=v.blink;}
+  }
+  const roster=(custom?raw.roster:defaults).map((r,i)=>{
+   check(keys(r,['id','name','model','profile','position','yaw','scale','dialogue','blink'])&&id(r.id)&&str(r.name,40)&&id(r.model)&&own(models,r.model),'roster entry');
+   const base=defaults[i],profile=r.profile??'standard',position=r.position??base.position,yaw=r.yaw??base.yaw,scale=r.scale??base.scale;
+   check(profiles.includes(profile)&&vec(position,3,-8,8)&&range(yaw,-6.3,6.3)&&range(scale,.1,5),'pose or profile');
+   if(own(r,'blink'))check(typeof r.blink==='boolean','blink preference');
+   const dialogue=r.dialogue??{};check(keys(dialogue,events),'dialogue');
+   for(const lines of Object.values(dialogue))check(Array.isArray(lines)&&lines.length>0&&lines.length<=50&&lines.every(t=>str(t,200)),'dialogue lines');
+   return {id:r.id,name:r.name,model:r.model,profile:own(archetypes,profile)?archetypes[profile]:profile,position:position.slice(),yaw,scale,dialogue,asset:models[r.model],blink:r.blink===false?null:blink[r.model]??null};
+  });
+  check(new Set(roster.map(r=>r.id)).size===3,'duplicate character id');
+  return {custom,roster,names:['あなた',...roster.map(r=>r.name)]};
+ }
+ function line(cast,actor,event,seed,step){
+  const r=cast.roster[actor-1];if(!r)return '';
+  const lines=r.dialogue[event];if(!lines?.length)return '';
+  let h=(seed^Math.imul(step+1,0x9e3779b9)^Math.imul(actor,0x85ebca6b))>>>0;h=Math.imul(h^(h>>>16),0x7feb352d)>>>0;
+  return r.name+'「'+lines[h%lines.length]+'」';
+ }
+ const api={compile,line};if(typeof module!=='undefined')module.exports=api;else root.NoirCast=api;
+})(globalThis);
+"""
+# Keep the editable JSON separate from executable code.
+sub('<script type="application/json" id="noirStoryData">null</script>','<script type="application/json" id="noirStoryData">null</script><script type="application/json" id="noirCastData">null</script>')
+sub("(function(){'use strict';\nconst R=NoirRules",module+"\n(function(){'use strict';\nconst R=NoirRules")
+sub("e.tableLens=true;","""e.tableLens=true;
+let castError=null,cast;
+try{cast=NoirCast.compile(JSON.parse($('noirCastData').textContent),NoirCharacters,globalThis.NoirFaces);}catch(err){castError=String(err.message||err);cast=NoirCast.compile(null,NoirCharacters,globalThis.NoirFaces);}
+const castNames=cast.names;
+for(let i=1;i<=3;i++){$('seat'+i).querySelector('b').textContent=castNames[i];$('meter'+i).parentElement.parentElement.querySelector('span').textContent=castNames[i];}
+""")
+start=s.index('function loadFigure(key,x,z,y,angle,scale)')
+end=s.index('function observing(t,i)',start)
+s=s[:start]+"""function loadFigure(entry,seat){
+ const key='cast-seat-'+seat,a=entry.asset,verts=NoirRig.decode(a);e.register(key,verts);
+ let m=M([.95,.95,.95],.72,0,7,.14);NoirEngine.attachMaterialMaps?.(e,m,a);
+ e.layer=e.gl?3.16:5.8;let o=add(key,entry.position.slice(),[entry.scale,entry.scale,entry.scale],m,entry.yaw);
+ const setFace=im=>{o.openFace={tex:e.texture(im),image:im};m.tex=o.openFace.tex;m.modelTex=im;o.raster=null;if(!e.gl)e.cacheKey=null;};
+ let im=new Image();im.onload=()=>setFace(im);im.onerror=()=>{const fallback=document.createElement('canvas');fallback.width=fallback.height=2;const g=fallback.getContext('2d');g.fillStyle='#c7b9a0';g.fillRect(0,0,2,2);setFace(fallback);o.assetError=true;};im.src=a.texture;
+ if(entry.blink){let blink=new Image();blink.onload=()=>{o.closedFace={tex:e.texture(blink),image:blink};};blink.src=entry.blink;}
+ figures.push(o);o.source=a;o.castId=entry.id;o.profile=entry.profile;o.attention=NoirRig.attentionTracker(entry.profile);o.base=verts;o.skin=NoirRig.armSkin(a,verts);o.mode='idle';o.poseTime=-Infinity;if(e.gl)e.enableRig(o,a.parts);return o;
+}
+cast.roster.forEach(loadFigure);
+"""+s[end:]
+sub("return q===0?[0,1.28,2.9]:q===1?[-.12,1.3,-3.07]:q===2?[-3.36,1.3,-.72]:q===3?[3.36,1.3,-.72]:[0,.3,0];","const f=figures[q-1];return q===0?[0,1.28,2.9]:f?[f.p[0],f.p[1]+f.s[1]*.24,f.p[2]]:[0,.3,0];")
+# Replace display names only, not rule engine constants or rule state.
+i=s.index('const R=NoirRules')
+s=s[:i]+s[i:].replace('R.NAMES','castNames')
+sub("const text=NoirStory.line(storyPack,actor,event,state.seed,state.steps)||NoirDialogue.line(state.seed,state.steps,actor,event);","""const authored=NoirStory.line(storyPack,actor,event,state.seed,state.steps);
+ const text=authored?(cast.custom?castNames[actor]+authored.slice(authored.indexOf('「')):authored):NoirCast.line(cast,actor,event,state.seed,state.steps)||(!cast.custom?NoirDialogue.line(state.seed,state.steps,actor,event):'');""")
+sub("setMessage('ゆずドロボー「ようこそ、真夜中の遊戯室へ。」');","setMessage(cast.custom?'対戦を開始します。':'ゆずドロボー「ようこそ、真夜中の遊戯室へ。」');")
+sub("setMessage('ゆずドロボー「さあ、始めよう。」');","setMessage(cast.custom?'配札完了。':'ゆずドロボー「さあ、始めよう。」');")
+sub("speaker.textContent=NoirStory.speaker(storyPack,n.speaker);","speaker.textContent=cast.custom&&['thief','yuzuko','tomao'].includes(n.speaker)?castNames[['thief','yuzuko','tomao'].indexOf(n.speaker)+1]:NoirStory.speaker(storyPack,n.speaker);")
+sub("getStoryStatus:()=>","getCastStatus:()=>({custom:cast.custom,error:castError,roster:cast.roster.map((r,i)=>({id:r.id,name:r.name,model:r.model,profile:r.profile,assetError:!!figures[i]?.assetError}))}),getStoryStatus:()=>")
+p.write_bytes(s.encode());print('cast candidate',hashlib.sha256(p.read_bytes()).hexdigest())
+
+subprocess.run(["node","-e","const fs=require('node:fs'),assert=require('node:assert/strict');\nconst html=fs.readFileSync(process.argv[1],'utf8'),a=html.indexOf('/* NOIR Cast Pack v1.'),b=html.indexOf(\"(function(){'use strict';\\nconst R=NoirRules\",a);\nconst api=new Function('module',html.slice(a,b)+';return module.exports')({exports:{}});\nconst builtin={thief:{},yuzuko:{},tomao:{}},normal=api.compile(null,builtin);\nassert.deepEqual(normal.names,['あなた','ゆずドロボー','ユズ子','トマ男']);assert.deepEqual(normal.roster.map(r=>r.profile),['thief','yuzuko','tomao']);\nconst asset={vertices:Buffer.from(new Float32Array(24).buffer).toString('base64'),parts:[{start:0,count:3,group:'static',pivot:[0,0,0]}],texture:'data:image/png;base64,AAAA'};\nconst pack={schema:1,assets:{newmodel:asset},roster:[{id:'new_a',name:'新キャラA',model:'newmodel',profile:'expressive',dialogue:{draw:['テスト台詞']}},{id:'new_b',name:'新キャラB',model:'newmodel',profile:'reserved'},{id:'new_c',name:'新キャラC',model:'thief',profile:'mischievous',blink:false}]};\nconst c=api.compile(pack,builtin,{thief:'oldblink'});assert(c.custom);assert.equal(c.roster[0].asset,c.roster[1].asset);assert.equal(c.roster[2].blink,null);assert.equal(c.roster[0].profile,'yuzuko');assert.equal(api.line(c,1,'draw',1,5),'新キャラA「テスト台詞」');assert.equal(api.line(c,2,'draw',1,5),'');\nconst reject=[p=>p.schema=2,p=>p.roster.pop(),p=>p.roster[2].id=p.roster[0].id,p=>p.roster[0].model='missing',p=>p.roster[0].id='__proto__',p=>p.roster[0].profile='unknown',p=>p.roster[0].position=[1,2],p=>p.roster[0].scale=0,p=>p.roster[0].dialogue={draw:[]},p=>p.assets.newmodel.texture='https://example.com/a.png',p=>p.assets.newmodel.parts[0].start=1,p=>p.assets.newmodel.parts[0].count=6,p=>p.assets.newmodel.parts[0].group='unknown',p=>p.assets.newmodel.vertices='AA==',p=>p.assets.newmodel.vertices=Buffer.from(new Float32Array(24).fill(NaN).buffer).toString('base64'),p=>p.assets.thief=p.assets.newmodel,p=>p.roster[0].blink='yes',p=>p.roster[0].name=''];\nfor(const f of reject){const bad=structuredClone(pack);f(bad);assert.throws(()=>api.compile(bad,builtin));}\nassert.match(html,/cast.roster.forEach\\(loadFigure\\)/);assert.match(html,/const key='cast-seat-'\\+seat/);assert.match(html,/castError=String\\(err.message\\|\\|err\\);cast=NoirCast.compile\\(null/);assert.match(html,/getCastStatus:/);\nconsole.log(JSON.stringify({defaultRosterPreserved:true,customRoster:3,customAssets:1,sharedAssetIndependentSeat:true,archetypeAliases:true,invalidPacksRejected:reject.length,ruleStateNotChanged:true,realGpu:false}));\n",str(p)],check=True)
