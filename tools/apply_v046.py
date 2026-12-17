@@ -592,3 +592,75 @@ sub("getCardMeshStats:()=>", "getCardPreview:()=>({selected:hover,lift:previewMo
 p.write_bytes(s.encode());print('card preview candidate',hashlib.sha256(p.read_bytes()).hexdigest())
 
 subprocess.run(["node","-e","const fs=require('node:fs'),assert=require('node:assert/strict');\nconst html=fs.readFileSync(process.argv[1],'utf8');\nconst a=html.indexOf('/* Screen-space card selection'),b=html.indexOf('})(globalThis);',a)+len('})(globalThis);');\nfunction len(s){return s.length}\nconst api=new Function('module',html.slice(a,b)+';return module.exports')({exports:{}});\nconst owner={},other={};\nconst p=api.cardPreview();\nlet last=0,samples=0;\nfor(let i=0;i<60;i++){p.step(owner,1,2,3,i*1000/60);const h=p.height(3);assert(h>=last&&h<=.14);last=h;samples++;}\nassert.equal(last,.14);assert.equal(p.step(owner,1,2,3,1010),false);\np.step(owner,1,2,4,1020);assert(p.height(3)<.14&&p.height(4)>0);\nconst snapshot=p.snapshot(owner,1,2);assert(snapshot.get(3)>0&&snapshot.get(4)>0);\nassert.equal(p.snapshot(other,1,2).size,0);\np.reset();assert.equal(p.height(3),0);assert(snapshot.get(3)>0);\nfor(let i=0;i<90;i++){p.step(owner,2,1,2,i*16);samples++;}\nassert.equal(p.height(2),.14);\nfor(let i=0;i<90;i++){p.step(owner,2,1,-1,1500+i*16);samples++;}\nassert.equal(p.height(2),0);\np.step(owner,3,1,1,4000,true);assert.equal(p.height(1),.065);\np.step(other,3,1,-1,4010,true);assert.equal(p.height(1),0);\n// Equal initial condition; elapsed-time interpolation is refresh-rate independent.\nfunction after(hz){const q=api.cardPreview();q.step(owner,1,2,3,0);for(let i=1;i<=hz*.2;i++)q.step(owner,1,2,3,i*1000/hz);return q.height(3);}\nassert(Math.abs(after(60)-after(120))<1e-12);\nconst project=p=>[100*p[0],100*p[2]-100*p[1]];\nconst targets=[{i:0,p:[0,0,0],rot:0,displayP:[0,.14,0]},{i:1,p:[.6,0,0],rot:0,displayP:null}];\nassert.equal(api.pickPreviewCard([0,0],targets,project,0),0);\nassert.equal(api.pickPreviewCard([0,-50],targets,project,0),0);\nassert.equal(api.pickPreviewCard([60,0],targets,project,0),1);\nassert.equal(api.pickPreviewCard([200,200],targets,project,0),-1);\nassert.match(html,/from\\.p\\[1\\]\\+=lifted\\.get\\(i\\)\\|\\|0/);\nassert.match(html,/v\\.from\\.p\\[1\\]\\+=lifted\\.get\\(before\\[q\\]\\.indexOf\\(v\\.card\\)\\)/);\nassert.match(html,/b\\.onfocus=\\(\\)=>\\{if\\(playable\\(\\)\\)showHover\\(i\\);\\}/);\nconsole.log(JSON.stringify({samples,refreshRates:[60,120],smoothSwitch:true,stableHitRegions:true,raisedHitRegion:true,reducedMotion:true,flightHandoff:true,hiddenData:false}));\n",str(p)],check=True)
+
+"""Original procedural card foley, bounded voice pool and motion-linked cues."""
+from pathlib import Path
+import hashlib,sys
+p=Path(sys.argv[1]); raw=p.read_bytes()
+assert hashlib.sha256(raw).hexdigest()=='1be5357000a254e92134d451118cdf1ad7303ebf3911dfc2b38f62d703b25a87'
+s=raw.decode()
+def sub(a,b):
+ global s
+ assert s.count(a)==1,(a[:100],s.count(a))
+ s=s.replace(a,b)
+helper="""/* Original procedural card Foley: no external assets or gameplay RNG. */
+const NoirFoley=(()=>{
+ const durations={draw:.16,slide:.18,land:.115,pair:.24,shuffle:.36,deal:.085};
+ const sat=x=>Math.max(0,Math.min(1,x));
+ function render(kind,rate,variant){
+  if(!Object.prototype.hasOwnProperty.call(durations,kind)||!Number.isFinite(rate)||rate<8000||rate>192000)throw Error('foley parameters');
+  let seed=(0x91e10da5^((variant+1)*0x9e3779b9)^kind.charCodeAt(0))>>>0;
+  const noise=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/2147483648-1;};
+  const out=new Float32Array(Math.ceil(rate*durations[kind]));
+  let low=0,prev=0;const lp=1-Math.exp(-2*Math.PI*1150/rate);
+  const env=(t,start,attack,decay)=>{let x=t-start;return x<0?0:sat(x/attack)*Math.exp(-x/decay);};
+  for(let i=0;i<out.length;i++){
+   const t=i/rate,n=noise();low+=lp*(n-low);
+   const fine=n-low,grain=.64*fine+.36*(n-prev);prev=n;
+   const body=(f,d)=>Math.sin(2*Math.PI*f*t)*Math.exp(-t/d)*sat(t/.0015);
+   let v=0;
+   if(kind==='draw')v=grain*(.29*env(t,0,.004,.038)+.22*env(t,.055,.006,.028))+.10*low*env(t,.008,.004,.035);
+   if(kind==='slide')v=(.25*grain+.1*low)*env(t,0,.016,.06)*(.64+.36*Math.sin(2*Math.PI*(28+variant*3)*t)**2);
+   if(kind==='land'||kind==='deal')v=.32*low*env(t,0,.001,.014)+.16*grain*env(t,0,.0008,.008)+.13*body(185+variant*17,.019)+.06*body(460+variant*23,.012);
+   if(kind==='pair')v=.25*low*(env(t,0,.002,.02)+env(t,.034,.001,.025))+.21*grain*(env(t,0,.001,.013)+env(t,.034,.001,.02))+.09*body(210+variant*11,.024)+.045*Math.sin(2*Math.PI*420*t)*env(t,.034,.002,.025);
+   if(kind==='shuffle'){for(let j=0;j<12;j++){let st=j*.022+(j%3)*.002;v+=(.11*grain+.06*low)*env(t,st,.0018,.013);}}
+   out[i]=v*sat(t/.001)*sat((out.length-1-i)/(rate*.008));
+  }
+  return out;
+ }
+ function cues(track,t,list,maxAge=.14){
+  const prior=track.audioPhase??-1;track.audioPhase=Math.max(prior,t);
+  return list.filter(c=>c.at>prior&&c.at<=t&&t-c.at<=maxAge);
+ }
+ function spatial(p){const x=p?.[0]??0,z=p?.[2]??0;return {pan:Math.max(-.85,Math.min(.85,x/3.7)),gain:1/(1+.11*Math.hypot(x,z-1.6))};}
+ function flightCues(f,t){const split=f.paired?.65:1;return cues(f,t,[{at:.055*split,kind:'draw',p:f.from},{at:.38*split,kind:'slide',p:f.receive},{at:.92*split,kind:'land',p:f.receive},...(f.paired?[{at:.96,kind:'pair',p:f.to}]:[])],Math.min(.14,110/f.duration));}
+ return {render,cues,spatial,flightCues,durations};
+})();
+"""
+sub('let audio,musicBus,musicTimer;const soundBuffers=new Map();',helper+'let audio,musicBus,musicTimer,foleyBus,foleyVariant=0;const soundBuffers=new Map(),foleyVoices=new Set();const foleyStats={played:0,peakVoices:0,skipped:0};')
+a=s.index("function sound(kind='draw')");b=s.index('let quoteTimer=null;',a)
+s=s[:a]+"""function sound(kind='draw',p=[0,0,0]){
+ if(!settings.sound||document.hidden||!audio||audio.state!=='running')return;
+ if(foleyVoices.size>=8){foleyStats.skipped++;return;}
+ try{
+  if(!foleyBus){foleyBus=audio.createGain();foleyBus.gain.value=.52;foleyBus.connect(audio.destination);}
+  const variant=foleyVariant++%4,key=kind+':'+variant;let n=soundBuffers.get(key);
+  if(!n){const samples=NoirFoley.render(kind,audio.sampleRate,variant);n=audio.createBuffer(1,samples.length,audio.sampleRate);n.getChannelData(0).set(samples);soundBuffers.set(key,n);}
+  const src=audio.createBufferSource(),g=audio.createGain(),sp=NoirFoley.spatial(p);g.gain.value=sp.gain;src.buffer=n;src.connect(g);
+  const pan=typeof audio.createStereoPanner==='function'?audio.createStereoPanner():null;
+  if(pan){pan.pan.value=sp.pan;g.connect(pan).connect(foleyBus);}else g.connect(foleyBus);
+  const cleanup=()=>{foleyVoices.delete(src);src.disconnect();g.disconnect();if(pan)pan.disconnect();};
+  src.onended=cleanup;foleyVoices.add(src);try{src.start();}catch(err){cleanup();throw err;}foleyStats.played++;foleyStats.peakVoices=Math.max(foleyStats.peakVoices,foleyVoices.size);
+ }catch{}
+}
+function stopFoley(){for(const src of foleyVoices){try{src.stop();}catch{}}}
+document.addEventListener('visibilitychange',()=>{if(document.hidden)stopFoley();});
+""" +s[b:]
+sub("if(settings.sound)unlockAudio();persist();", "if(settings.sound)unlockAudio();else stopFoley();persist();")
+sub("if(!flight.pickSound&&ch.phase>.06){flight.pickSound=true;sound('draw');}\nif(!flight.landSound&&(flight.paired?ch.discard>.95:ch.travel>.95)){flight.landSound=true;sound(flight.paired?'pair':'land');}", "for(const cue of NoirFoley.flightCues(flight,t))sound(cue.kind,cue.p);")
+sub("layoutBuilds++;let n=0;targets=[];", """layoutBuilds++;let n=0;targets=[];
+if(deal){const elapsed=now-deal.start,phase=elapsed/deal.shuffle,fast=settings.speed==='fast',landing=(fast?180:400)/deal.shuffle,stagger=(fast?10:28)/deal.shuffle;for(const cue of NoirFoley.cues(deal,phase,[{at:.04,kind:'shuffle',p:[0,0,0]},{at:.53,kind:'shuffle',p:[0,0,0]},{at:1+landing,kind:'deal',p:[0,0,1.6]},{at:1+landing+stagger,kind:'deal',p:[0,0,-1.5]},{at:1+landing+2*stagger,kind:'deal',p:[-2,0,0]},{at:1+landing+3*stagger,kind:'deal',p:[2,0,0]}]))sound(cue.kind,cue.p);}""")
+sub("getCardPreview:()=>", "getFoleyStats:()=>({...foleyStats,active:foleyVoices.size,cached:soundBuffers.size}),getCardPreview:()=>")
+p.write_bytes(s.encode());print('card foley candidate',hashlib.sha256(p.read_bytes()).hexdigest())
+
+subprocess.run(["node","-e","const fs=require('node:fs'),assert=require('node:assert/strict');\nconst html=fs.readFileSync(process.argv[1],'utf8');\nconst a=html.indexOf('/* Original procedural card Foley'),b=html.indexOf('let audio,musicBus,musicTimer,foleyBus',a);\nconst api=new Function(html.slice(a,b)+';return NoirFoley')();\nlet samples=0,peak=0,clips=0,rendered=0;\nfor(const kind of Object.keys(api.durations))for(const rate of [22050,44100,48000,96000])for(let v=0;v<4;v++){\n const pcm=api.render(kind,rate,v),again=api.render(kind,rate,v),other=api.render(kind,rate,(v+1)%4);\n assert.deepEqual(pcm,again);assert.notDeepEqual(pcm,other);\n assert(pcm[0]===0);assert(pcm.at(-1)===0);\n let energy=0;for(const x of pcm){assert(Number.isFinite(x));peak=Math.max(Math.abs(x),peak);clips+=Math.abs(x)>=1;energy+=x*x;samples++;}\n assert(Math.sqrt(energy/pcm.length)>.005);rendered++;\n}\nassert.equal(clips,0);\nlet sequences=0;\nfor(const paired of [false,true])for(const duration of [240,580,950,1377.5])for(const hz of [30,60,120]){\n const f={paired,duration,from:[-2,0,0],receive:[2,0,0],to:[0,0,0]},kinds=[];\n for(let i=0;i<=Math.ceil(duration*hz/1000);i++)for(const q of api.flightCues(f,Math.min(1,i*1000/hz/duration)))kinds.push(q.kind);\n assert.deepEqual(kinds,paired?['draw','slide','land','pair']:['draw','slide','land']);sequences++;\n assert.deepEqual(api.flightCues(f,1),[]);\n}\nconst missed={paired:true,duration:950};assert.deepEqual(api.flightCues(missed,.85),[]);assert.deepEqual(api.flightCues(missed,1).map(c=>c.kind),['pair']);\nassert(api.spatial([-2,0,0]).pan<0);assert(api.spatial([2,0,0]).pan>0);assert(api.spatial([0,0,1.6]).gain>api.spatial([0,0,-1.6]).gain);\nassert.match(html,/if\\(!settings.sound\\|\\|document.hidden\\|\\|!audio\\|\\|audio.state!=='running'\\)return/);\nassert.match(html,/foleyVoices.size>=8/);\nassert.match(html,/else stopFoley\\(\\);persist\\(\\)/);\nassert.match(html,/for\\(const cue of NoirFoley.flightCues\\(flight,t\\)\\)sound\\(cue.kind,cue.p\\)/);\nconsole.log(JSON.stringify({rendered,samples,peak,clips,sequences,lateCueSuppression:true,stereoPan:true,voiceLimit:8}));\n// Execute the real sound() implementation against a minimal Web Audio contract.\nconst x=html.indexOf(\"function sound(kind='draw'\"),y=html.indexOf('let quoteTimer=null;',x);\nconst harness=new Function('NoirFoley',`\n const settings={sound:true},document={hidden:false,addEventListener(){}};\n const sources=[],soundBuffers=new Map(),foleyVoices=new Set(),foleyStats={played:0,peakVoices:0,skipped:0};\n let foleyBus,foleyVariant=0;\n const node=()=>({connect(n){return n;},disconnect(){}});\n const audio={state:'running',sampleRate:44100,destination:node(),createGain:()=>({...node(),gain:{value:1}}),\n createStereoPanner:()=>({...node(),pan:{value:0}}),\n createBuffer:(c,n)=>{const pcm=new Float32Array(n);return {getChannelData:()=>pcm};},\n createBufferSource:()=>{const s={...node(),start(){sources.push(this)},stop(){this.onended()}};return s;}};\n `+html.slice(x,y)+`;return {sound,stopFoley,settings,document,audio,foleyVoices,foleyStats,soundBuffers,sources};`)(api);\nfor(let i=0;i<10;i++)harness.sound('draw');\nassert.equal(harness.foleyVoices.size,8);assert.equal(harness.foleyStats.skipped,2);\nassert.equal(harness.soundBuffers.size,4);\nharness.stopFoley();assert.equal(harness.foleyVoices.size,0);\nharness.settings.sound=false;harness.sound();assert.equal(harness.foleyStats.played,8);\nharness.settings.sound=true;harness.document.hidden=true;harness.sound();assert.equal(harness.foleyStats.played,8);\nharness.document.hidden=false;harness.audio.state='suspended';harness.sound();assert.equal(harness.foleyStats.played,8);\nharness.audio.state='running';harness.sound('land');assert.equal(harness.foleyStats.played,9);harness.sources.at(-1).onended();assert.equal(harness.foleyVoices.size,0);\ndelete harness.audio.createStereoPanner;harness.sound('land');assert.equal(harness.foleyStats.played,10);harness.stopFoley();\nconsole.log(JSON.stringify({webAudioMock:true,voiceLimit:8,skipped:2,muted:true,hidden:true,suspended:true,cleanup:true,monoFallback:true}));\n",str(p)],check=True)
