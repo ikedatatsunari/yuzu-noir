@@ -125,3 +125,81 @@ assert 'e.autoBudget=budgetStep(' not in s
 
 s=s.replace('0.45.0','0.46.0')
 p.write_bytes(s.encode());print('v0.46 candidate',hashlib.sha256(p.read_bytes()).hexdigest())
+
+"""Conservative view-frustum culling, preserving the light/shadow pass."""
+from pathlib import Path
+import sys,hashlib
+p=Path(sys.argv[1]);raw=p.read_bytes()
+assert hashlib.sha256(raw).hexdigest()=='cc9af94ff7f9c0224f330e17891c84a782e5f390a7963b98f9aa26c53a11fedc'
+s=raw.decode()
+def sub(a,b):
+ global s
+ assert s.count(a)==1,(a[:100],s.count(a))
+ s=s.replace(a,b)
+helpers="""function vertexBounds(a){
+ if(!a.length||a.length%8)return null;
+ const lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity];
+ for(let i=0;i<a.length;i+=8)for(let j=0;j<3;j++){
+  const x=a[i+j];if(!Number.isFinite(x))return null;
+  lo[j]=Math.min(lo[j],x);hi[j]=Math.max(hi[j],x);
+ }
+ return {c:lo.map((x,j)=>(x+hi[j])/2),r:lo.map((x,j)=>(hi[j]-x)/2)};
+}
+function worldBounds(b,m){
+ if(!b)return null;
+ const c=[],r=[];
+ for(let j=0;j<3;j++){
+  c[j]=m[12+j]+m[j]*b.c[0]+m[4+j]*b.c[1]+m[8+j]*b.c[2];
+  r[j]=Math.abs(m[j])*b.r[0]+Math.abs(m[4+j])*b.r[1]+Math.abs(m[8+j])*b.r[2];
+ }
+ return {c,r};
+}
+function batchBounds(b,matrices){
+ if(!b)return null;
+ const lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity];
+ for(let i=0;i<matrices.length;i+=16){
+  const q=worldBounds(b,matrices.subarray(i,i+16));
+  for(let j=0;j<3;j++){lo[j]=Math.min(lo[j],q.c[j]-q.r[j]);hi[j]=Math.max(hi[j],q.c[j]+q.r[j]);}
+ }
+ return {c:lo.map((x,j)=>(x+hi[j])/2),r:lo.map((x,j)=>(hi[j]-x)/2)};
+}
+function viewPlanes(m){
+ const planes=[];
+ for(let row=0;row<3;row++)for(const sign of [1,-1]){
+  const p=[0,4,8,12].map(i=>m[i+3]+sign*m[i+row]);
+  const length=Math.hypot(p[0],p[1],p[2]);if(!(length>0))return null;
+  planes.push(p.map(x=>x/length));
+ }
+ return planes;
+}
+function outsideView(b,planes){
+ if(!b||!planes)return false;
+ for(const [x,y,z,w] of planes){
+  const limit=x*b.c[0]+y*b.c[1]+z*b.c[2]+w+Math.abs(x)*b.r[0]+Math.abs(y)*b.r[1]+Math.abs(z)*b.r[2];
+  // Keep touching geometry and pad for float32 shader/model rounding.
+  if(limit<-.001)return true;
+ }
+ return false;
+}
+function objectBounds(o,m){
+ // Mutable vertex buffers and shader-bent cards are intentionally fail-open.
+ if(o.bend||o.mesh.dynamic||o.sourceMesh?.dynamic)return null;
+ if(o.instanceCount)return o.worldBounds||null;
+ if(o._boundsMatrix!==m){o._worldBounds=worldBounds(o.mesh.bounds,m);o._boundsMatrix=m;}
+ return o._worldBounds;
+}
+"""
+sub('class Engine{stepBudget',helpers+'class Engine{stepBudget')
+sub('return {vao,b,count:a.length/8};}', 'return {vao,b,count:a.length/8,bounds:vertexBounds(a)};}')
+sub('instanceBuffer:buffer,p:[0,0,0]', 'instanceBuffer:buffer,sourceMesh:mesh,worldBounds:batchBounds(mesh.bounds,matrices),p:[0,0,0]')
+sub('update(o,vertices){let g=this.gl;', 'update(o,vertices){o.mesh.dynamic=true;let g=this.gl;')
+sub('this.drawCalls=0;this.textureBinds=0;', 'this.drawCalls=0;this.textureBinds=0;this.culledDraws=0;this.culledInstances=0;const planes=viewPlanes(this.vp);')
+sub("if(o.hidden||depth&&o.mat.noShadow)continue;this.uni(p,'uInstanced'", "if(o.hidden||depth&&o.mat.noShadow)continue;const matrix=cachedModel(o);if(!depth&&outsideView(objectBounds(o,matrix),planes)){this.culledDraws++;this.culledInstances+=o.instanceCount||1;continue;}this.uni(p,'uInstanced'")
+sub("false,cachedModel(o));this.uni(p,'uBend'", "false,matrix);this.uni(p,'uBend'")
+sub('textureBinds:e.textureBinds??null,','textureBinds:e.textureBinds??null,culledDraws:e.culledDraws??null,culledInstances:e.culledInstances??null,')
+# Verify actual generated helpers and independent corner-based clip test using Node.
+p.write_bytes(s.encode())
+print('view culling candidate',hashlib.sha256(p.read_bytes()).hexdigest())
+
+import subprocess
+subprocess.run(["node","-e","const assert=require('node:assert/strict'),fs=require('node:fs');\nconst html=fs.readFileSync(process.argv[1],'utf8');\nconst a=html.indexOf('function vertexBounds(a)'),b=html.indexOf('class Engine{',a);\nassert(a>=0&&b>a);\nconst {vertexBounds,worldBounds,batchBounds,viewPlanes,outsideView,objectBounds}=new Function(html.slice(a,b)+';return {vertexBounds,worldBounds,batchBounds,viewPlanes,outsideView,objectBounds}')();\nconst bounds=vertexBounds([-1,-2,-3,0,0,0,0,0,1,2,3,0,0,0,0,0]);\nassert.deepEqual(bounds,{c:[0,0,0],r:[1,2,3]});\nassert.equal(vertexBounds([1,2,3]),null);\nconst I=new Float32Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]);\nconst planes=viewPlanes(I);\nassert(!outsideView({c:[1.5,0,0],r:[.5,.5,.5]},planes));\nassert(outsideView({c:[1.6,0,0],r:[.5,.5,.5]},planes));\nassert(!outsideView(null,planes));\nassert(!outsideView(bounds,null));\nconst translation=(x,y,z)=>{const m=I.slice();m.set([x,y,z],12);return m};\nconst combined=new Float32Array([...translation(-10,0,0),...translation(10,0,0)]);\nassert(!outsideView(batchBounds(bounds,combined),planes),'batch traversing visible space must stay');\nassert(outsideView(batchBounds(bounds,new Float32Array([...translation(10,0,0),...translation(20,0,0)])),planes));\nconst o={mesh:{bounds},bend:0},m=translation(0,0,0);\nassert.equal(objectBounds(o,m),objectBounds(o,m));\no.bend=.1;assert.equal(objectBounds(o,m),null);o.bend=0;o.mesh.dynamic=true;assert.equal(objectBounds(o,m),null);\nlet seed=12345678;\nconst rand=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296};\nlet culled=0,visible=0;\nfor(let i=0;i<20000;i++){\n const t=rand()*6.28,c=Math.cos(t),s=Math.sin(t),x=rand()*3+.01,y=rand()*3+.01,z=rand()*3+.01;\n const m=new Float32Array([c*x,0,s*x,0,0,y,0,0,-s*z,0,c*z,0,(rand()-.5)*40,(rand()-.5)*40,-rand()*40,1]);\n // Independently project the eight local corners into clip coordinates.\n const vp=new Float32Array([1.8,0,0,0,0,2.2,0,0,0,0,-1.004,-1,0,0,-.2004,0]);\n const corners=[];\n for(const X of [-1,1])for(const Y of [-2,2])for(const Z of [-3,3]){\n  const w=[0,1,2,3].map(j=>m[j]*X+m[4+j]*Y+m[8+j]*Z+m[12+j]);\n  corners.push([0,1,2,3].map(j=>vp[j]*w[0]+vp[4+j]*w[1]+vp[8+j]*w[2]+vp[12+j]*w[3]));\n }\n const outside=[0,1,2].some(j=>[1,-1].some(sign=>corners.every(v=>v[3]+sign*v[j]<0)));\n if(outsideView(worldBounds(bounds,m),viewPlanes(vp))){assert(outside,'false cull at '+i);culled++;}else visible++;\n}\nassert(culled>0&&visible>0);\nassert.match(html,/if\\(!depth&&outsideView\\(objectBounds\\(o,matrix\\),planes\\)\\)/);\nconsole.log(JSON.stringify({cases:20000,culled,retained:visible,falseCulls:0,shadowPass:'preserved',bentAndDynamic:'fail-open'}));\n",str(p)],check=True)
