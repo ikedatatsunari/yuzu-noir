@@ -430,3 +430,53 @@ sub('rigGpuFigures:figures.filter(o=>!!o.rigPalette).length,','cardMeshObjects:p
 p.write_bytes(s.encode());print('single mesh card candidate',hashlib.sha256(p.read_bytes()).hexdigest())
 
 subprocess.run(["node","-e",'const fs=require(\'node:fs\'),assert=require(\'node:assert/strict\');\nconst html=fs.readFileSync(process.argv[1],\'utf8\');\nconst a=html.indexOf(\'function cardObj(){\'),b=html.indexOf("const saveKey=",a);\nassert(a>=0&&b>a);\nconst app=html.slice(a,b);\nconst faceMaterials=Array.from({length:54},(_,i)=>({tex:{id:i-1},color:[1,1,1]}));\nconst spawn=gl=>{\n const items=[],e={gl},paper={color:[.92,.83,.64]};\n const add=(mesh,p,s,mat)=>{const o={mesh,p,s,mat};items.push(o);return o;};\n const {pool,place}=new Function(\'e\',\'add\',\'paper\',\'faceMat\',app+\';return {pool,place}\')(e,add,paper,c=>faceMaterials[c+1]);\n return {items,pool,place,paper};\n};\nlet checks=0;\nfor(const flag of [true,false]){\n const {items,pool,place,paper}=spawn(flag);\n assert.equal(pool.length,54);assert.equal(items.length,54*(flag?1:3));\n for(let i=0;i<54;i++){\n  const card=pool[i];\n  for(const face of [-1,0,12,26,51,52]){\n   const p=[i*.01,.2,-.5],ry=face*.05,rx=face*.08,bend=.05;\n   place(card,p,ry,face,rx,bend);\n   assert.equal(card.face,face);assert.deepEqual(card.body.p,p);\n   assert(card.parts.every(o=>!o.hidden&&o.ry===ry&&o.rx===rx&&o.bend===bend&&o.group===i));\n   if(flag){assert.equal(card.body.mat.tex.id,face);assert.equal(card.body.cardBack.id,-1);}\n   else{assert.equal(card.body.mat,paper);assert.equal(card.top.mat.tex.id,face);assert.equal(card.bottom.mat.tex.id,-1);}\n   for(const o of card.parts)o.hidden=true;\n   place(card,p,ry,face,rx,bend);assert(card.parts.every(o=>!o.hidden));\n   checks++;\n  }\n }\n}\nconst v0=html.indexOf(\'const VS=\'),v1=html.indexOf(\'const FS=\',v0);const vs=new Function(html.slice(v0,v1)+\';return {VS,RIG_VS}\')();\nfor(const v of Object.values(vs))assert.match(v,/vCardSide=aN\\[1\\]/);\nconst f0=html.indexOf(\'const FS=\'),f1=html.indexOf(\'const DS=\',f0);const fsText=html.slice(f0,f1);\nassert.equal((fsText.match(/vCardSide<-\\.5\\)base\\*=pow\\(texture\\(uCardBack/g)||[]).length,2);\nassert.equal((html.match(/for\\((?:const|let) m of pool\\[n\\]\\.parts\\)m\\.hidden=true/g)||[]).length,2);\nassert.match(html,/if\\(o\\.cardBack\\)bindTexture\\(4,o\\.cardBack\\)/);\nconsole.log(JSON.stringify({poseChecks:checks,gpuPoolMeshes:54,cpuPoolMeshes:162,drawsPerVisibleCardBefore:3,drawsPerVisibleCardAfter:1,frontAndBackIdentity:\'pass\',actualGPU:false}));\n',str(p)],check=True)
+
+"""Distinct, smoothly blended character tells based only on public noisy signals."""
+from pathlib import Path
+import sys,hashlib
+p=Path(sys.argv[1]);raw=p.read_bytes()
+assert hashlib.sha256(raw).hexdigest()=='052e37224d7cf7e1e301accc7426c92a7662168d723c61dde493359e8e6a45bc'
+s=raw.decode()
+def sub(a,b):
+ global s
+ assert s.count(a)==1,(a[:100],s.count(a))
+ s=s.replace(a,b)
+helper="""// Presentation-only: no access to cards, state, seed, or difficulty.
+// The envelope has zero velocity at both endpoints, preserving idle motion.
+function tellMotion(profile,signal,phase){
+ const p=clamp(phase),e=p===0||p===1?0:Math.sin(Math.PI*p)**2;
+ const f=signal===1?1:.14,amp=e*f,twice=Math.sin(2*Math.PI*p)*amp;
+ let yaw=0,nod=0,tilt=0,lift=0,prop=0,arms=0;
+ if(profile==='thief'){yaw=-.36*amp;nod=-.04*amp;tilt=.09*amp;lift=.007*amp;prop=.13*twice;}
+ else if(profile==='yuzuko'){yaw=.06*amp;nod=.19*amp;tilt=-.025*amp;lift=-.011*amp;prop=.12*twice;arms=.065*amp;}
+ else if(profile==='tomao'){yaw=.18*amp;nod=.06*amp+.025*twice;tilt=-.18*amp;lift=.004*amp;prop=.08*twice;arms=.09*amp;}
+ return {yaw,nod,tilt,lift,prop,arms,blink:signal===1&&e>0&&(profile==='thief'?p>.32&&p<.45:profile==='yuzuko'?p>.49&&p<.63:p>.22&&p<.34)};
+}
+"""
+sub("function motion(data,base,t,mode='idle'",helper+"function motion(data,base,t,mode='idle'")
+sub("const loop=mode==='idle'&&Number.isFinite(context?.loopPhase)", "const tell=context?.tell||null,idling=mode==='idle'||!!tell,loop=idling&&Number.isFinite(context?.loopPhase)")
+sub("if(mode==='idle'){nod+=.014", "if(idling){nod+=.014")
+sub("if(context&&(mode==='draw'||mode==='react')){const strength=", "if(context&&!tell&&(mode==='draw'||mode==='react')){const strength=")
+sub(" for(const part of data.parts){\n  let rx=0", """ if(tell){nod+=tell.nod;tilt+=tell.tilt;lift+=tell.lift;const c=Math.cos(tell.yaw),s=Math.sin(tell.yaw);hm=multiply([c,0,s,0,1,0,-s,0,c],matrix(nod,tilt));}
+ for(const part of data.parts){
+  let rx=0""")
+sub("if(context&&(g==='armL'||g==='armR')", "if(context&&!tell&&(g==='armL'||g==='armR')")
+sub("  const attach=g==='head'||g==='leaf',p=part.pivot", """  if(tell){
+   if(g==='leaf'||g==='propLeaf'||g==='bundle')rz+=tell.prop;
+   if(g==='armL'||g==='armR'){rx-=tell.arms;rz+=(g==='armL'?1:-1)*tell.arms*.5;}
+  }
+  const attach=g==='head'||g==='leaf',p=part.pivot""")
+sub('const api={decode,motion,blink,choreography', 'const api={decode,motion,tellMotion,blink,choreography')
+# Reuse the same public observation window for motion and eye texture.
+sub('function updateFaces(t){for(let i=0;i<figures.length;i++){', """function observing(t,i){return !flight&&!deal&&active&&state.turn===0&&state.loser===null&&observed>=0&&observedStep===state.steps&&R.next(state,0)===i+1&&t>=observeAt&&t-observeAt<1000;}
+function updateFaces(t){for(let i=0;i<figures.length;i++){""")
+sub('NoirRig.blink(t,i);let face=', "(NoirRig.blink(t,i)||(observing(t,i)&&NoirRig.tellMotion(o.profile,R.publicTells(state)[observed],(t-observeAt)/1000).blink));let face=")
+sub('watch=!flight&&!deal&&active&&state.turn===0&&state.loser===null&&observed>=0&&observedStep===state.steps&&R.next(state,0)===i+1&&t-observeAt<1000,','watch=observing(t,i),')
+old="if(watch){const signal=R.publicTells(state)[observed],phase=Math.max(0,Math.min(1,(t-observeAt)/1000)),gesture=signal?Math.sin(Math.PI*phase):.12*Math.sin(Math.PI*phase),yaw=[0,-.40,.18,.36][i+1];time=e.gl?phase:Math.round(phase*8)/8;context={yaw,gesture:e.gl?gesture:NoirRig.gestureSample(gesture,8)};}"
+new="""if(watch){const signal=R.publicTells(state)[observed],phase=Math.max(0,Math.min(1,(t-observeAt)/1000)),p=e.gl?phase:Math.round(phase*12)/12,loopPhase=NoirRig.idlePhase(t/1000+i*.48,e.gl?0:32);time=loopPhase*NoirRig.idlePeriod;context={loopPhase,tell:NoirRig.tellMotion(o.profile,signal,p),tellKey:signal+':'+p+':'+loopPhase};}"""
+sub(old,new)
+sub("context.gesture:'');if(o.poseKey===key)", "context.gesture:'')+(context?.tellKey!==undefined?':tell:'+context.tellKey:'');if(o.poseKey===key)")
+sub("['','視線をそらす','小さくうつむく','首を傾ける'][q]", "['','視線をそらし、柚子の袋が揺れる','小さくうつむき、葉が揺れる','首を傾け、肩が動く'][q]")
+p.write_bytes(s.encode());print('character tell candidate',hashlib.sha256(p.read_bytes()).hexdigest())
+
+subprocess.run(["node","-e","const fs=require('node:fs'),assert=require('node:assert/strict');\nconst html=fs.readFileSync(process.argv[1],'utf8');\nconst a=html.indexOf('/* Pure articulated part animation.'),b=html.indexOf('/* Screen-space card selection',a);\nconst rig=new Function('module',html.slice(a,b)+';return module.exports')({exports:{}});\nconst s=html.indexOf('globalThis.NoirCharacters=')+'globalThis.NoirCharacters='.length,z=html.indexOf('</script>',s);\nconst models=new Function('return '+html.slice(s,z).trim().replace(/;\\s*$/,''))();\nlet cases=0,endpoints=0,max=0,endpointError=0,blinkProfiles=0;\nconst signatures=[];\nfor(const [name,data] of Object.entries(models)){\n const base=rig.decode(data),palette=new Float32Array(data.parts.length*16);\n signatures.push(rig.tellMotion(name,1,.5));\n let blinkSeen=false;\n for(const signal of [0,1])for(let i=0;i<=24;i++){\n  const p=i/24,loopPhase=.32+p*.12,time=loopPhase*rig.idlePeriod,tell=rig.tellMotion(name,signal,p),ctx={loopPhase,tell};\n  assert(Object.entries(tell).every(([k,v])=>k==='blink'?typeof v==='boolean':Number.isFinite(v)&&Math.abs(v)<.5));\n  if(!signal)assert(!tell.blink);else blinkSeen||=tell.blink;\n  const actual=rig.motion(data,base,time,'react',name,ctx);\n  rig.motion(data,base,time,'react',name,ctx,null,palette);\n  if(i===0||i===24){\n   const idle=rig.motion(data,base,time,'idle',name,{loopPhase});\n   for(let j=0;j<actual.length;j++)endpointError=Math.max(endpointError,Math.abs(actual[j]-idle[j]));\n   endpoints++;\n  }\n  data.parts.forEach((part,j)=>{const m=palette.subarray(j*16,j*16+16);\n   for(let k=part.start*8;k<(part.start+part.count)*8;k+=8)for(let c=0;c<3;c++){\n    const x=m[c]*base[k]+m[4+c]*base[k+1]+m[8+c]*base[k+2]+m[12+c];\n    const d=Math.abs(x-actual[k+c]);assert(d<1e-6);max=Math.max(max,d);\n   }\n  });cases++;\n }\n assert(blinkSeen);blinkProfiles++;\n const weak=rig.tellMotion(name,0,.5),strong=rig.tellMotion(name,1,.5);\n assert(Math.hypot(strong.yaw,strong.nod,strong.tilt)>5*Math.hypot(weak.yaw,weak.nod,weak.tilt));\n}\nassert.equal(endpointError,0);assert.equal(new Set(signatures.map(JSON.stringify)).size,3);\nconst start=html.indexOf('function tellMotion('),end=html.indexOf('function motion(',start);\nassert(!/state\\.|\\.hands|\\bJOKER\\b|publicTells/.test(html.slice(start,end)));\nassert.match(html,/tellMotion\\(o\\.profile,signal,p\\)/);\nassert.match(html,/tellKey!==undefined/);\nconsole.log(JSON.stringify({models:3,publicSignalCases:cases,continuousEndpoints:endpoints,endpointError,maxPaletteError:max,distinctProfiles:3,blinkProfiles,hiddenHandAccess:false}));\n",str(p)],check=True)
