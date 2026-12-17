@@ -32,10 +32,26 @@ def validate(asset,fixture=False):
         assert pixel(10,270)==(0,0,255) and pixel(250,270)==(255,255,0)
         assert pixel(10,510)==(255,0,0) and pixel(250,510)==(0,255,0)
         assert {p['group'] for p in asset['parts']}=={'head','body','prop'}
+    assert asset['materialPacking']=='gltf-mr-v1'
+    assert 0<=asset['meanRoughness']<=1 and 0<=asset['meanMetallic']<=1
+    for key in ('normalMap','roughnessMap'):
+        blob=base64.b64decode(asset[key].split(',')[1]);j=8;data=b''
+        while j<len(blob):
+            n=struct.unpack('>I',blob[j:j+4])[0];k=blob[j+4:j+8];d=blob[j+8:j+8+n]
+            assert struct.unpack('>I',blob[j+8+n:j+12+n])[0]==zlib.crc32(k+d)&0xffffffff
+            if k==b'IHDR':assert struct.unpack('>II',d[:8])==(w,h)
+            if k==b'IDAT':data+=d
+            j+=n+12
+        decoded=zlib.decompress(data);assert len(decoded)==h*(w*3+1)
+        if fixture:
+            pos=390*(w*3+1)+1+130*3;rgb=tuple(decoded[pos:pos+3])
+            if key=='roughnessMap':assert rgb==(255,64,154),rgb
+            else:assert all(abs(x-y)<=1 for x,y in zip(rgb,(128,179,244))),rgb
     return len(v)
 with tempfile.TemporaryDirectory() as tmp:
     t=Path(tmp);fixture=t/'fixture.glb';groups=t/'groups.json'
     blender('test_import_fixture.py',fixture)
+    pbrfixture=t/'pbrfixture.glb';subprocess.run([sys.executable,str(tools/'test_import_pbr_fixture.py'),str(fixture),str(pbrfixture)],check=True);fixture=pbrfixture
     groups.write_text(json.dumps({'unknown_head':{'group':'head','pivot':[0,.2,0]},'unknown_body':'body','unknown_prop':'prop'}))
     assets={};counts=[]
     for i,source in enumerate([fixture,*map(Path,sys.argv[2:])]):
@@ -45,4 +61,4 @@ with tempfile.TemporaryDirectory() as tmp:
     pack={'schema':1,'assets':assets,'roster':[{'id':f'cast{i}','name':f'Fixture {i}','model':f'asset{min(i,len(assets)-1)}'} for i in range(3)]}
     f=t/'pack.json';f.write_text(json.dumps(pack))
     subprocess.run([sys.executable,str(tools/'embed_cast.py'),str(base),str(f),str(t/'demo.html')],check=True)
-    print(json.dumps({'assets':len(counts),'vertexCounts':counts,'textureOrientation':True,'negativeScaleWinding':True,'manifestEmbed':True,'realBrowser':False}))
+    print(json.dumps({'assets':len(counts),'vertexCounts':counts,'textureOrientation':True,'packedPBRFactors':True,'normalStrength':True,'negativeScaleWinding':True,'manifestEmbed':True,'realBrowser':False}))
