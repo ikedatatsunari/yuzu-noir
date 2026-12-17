@@ -737,3 +737,50 @@ sub('getFoleyStats:()=>','getAttentionStats:()=>figures.map(o=>({name:o.profile,
 p.write_bytes(s.encode());print('public attention candidate',hashlib.sha256(p.read_bytes()).hexdigest())
 
 subprocess.run(["node","-e","const fs=require('node:fs'),assert=require('node:assert/strict');\nconst html=fs.readFileSync(process.argv[1],'utf8');\nconst a=html.indexOf('/* Pure articulated part animation.'),b=html.indexOf('/* Screen-space card selection',a);\nconst rig=new Function('module',html.slice(a,b)+';return module.exports')({exports:{}});\nconst s=html.indexOf('globalThis.NoirCharacters=')+'globalThis.NoirCharacters='.length,z=html.indexOf('</script>',s);\nconst models=new Function('return '+html.slice(s,z).trim().replace(/;\\s*$/,''))();\nlet poses=0,steps=0,maxError=0,maxStep=0,components=0;\nfor(const [name,data] of Object.entries(models)){\n const left=rig.attentionGoal([0,1,0],0,[-3,.2,2],name),right=rig.attentionGoal([0,1,0],0,[3,.2,2],name);\n assert(left.yaw<0&&right.yaw>0&&left.pitch>0);\n assert.equal(rig.attentionGoal([0,1,0],Math.PI,[0,1,-3],name).yaw<1e-12,true);\n assert.deepEqual(rig.attentionGoal([0,1,0],0,null,name),{yaw:0,pitch:0});\n for(const hz of [30,60,120]){\n  const tracker=rig.attentionTracker(name);let old=tracker.step(left,0);\n  for(let i=1;i<=hz*2;i++){const g=tracker.step(i<=hz?left:right,i*1000/hz);assert(Math.abs(g.yaw)<=.32&&Math.abs(g.pitch)<=.15);const step=Math.abs(g.yaw-old.yaw);maxStep=Math.max(maxStep,step);assert(step<.17);old=g;steps++;}\n  assert(old.yaw>0);tracker.reset();assert.deepEqual(tracker.step(right,0),{yaw:0,pitch:0});\n }\n const get=hz=>{const t=rig.attentionTracker(name);let g=t.step(right,0);for(let i=1;i<=hz*.5;i++)g=t.step(right,i*1000/hz);return g;};\n assert(Math.abs(get(60).yaw-get(120).yaw)<1e-12);\n const base=rig.decode(data),palette=new Float32Array(data.parts.length*16);\n for(const mode of ['idle','draw','react'])for(const gaze of [left,right,{yaw:0,pitch:0}]){\n  const ctx=mode==='idle'?{loopPhase:.43}:mode==='react'?{loopPhase:.43,tell:rig.tellMotion(name,1,.5)}:{yaw:.3,gesture:.7};\n  const expected=rig.motion(data,base,.5,mode,name,{...ctx,gaze});\n  rig.motion(data,base,.5,mode,name,{...ctx,gaze},null,palette);\n  const baseline=rig.motion(data,base,.5,mode,name,ctx),different=expected.some((x,i)=>x!==baseline[i]);\n  if(gaze.yaw!==0)assert(different);\n  data.parts.forEach((part,j)=>{const m=palette.subarray(j*16,j*16+16);\n   for(let k=part.start*8;k<(part.start+part.count)*8;k+=8)for(let c=0;c<3;c++){\n    const v=m[c]*base[k]+m[c+4]*base[k+1]+m[c+8]*base[k+2]+m[c+12];\n    const e=Math.abs(v-expected[k+c]);assert(e<1e-6);maxError=Math.max(maxError,e);components++;\n    if(!['head','leaf'].includes(part.group))assert.equal(expected[k+c],baseline[k+c]);\n   }\n  });poses++;\n }\n}\nconst x=html.indexOf('function publicAttentionPoint'),y=html.indexOf('function updateFigures',x);\nassert(!/\\.hands|\\.card\\b|\\.seed|publicTells/.test(html.slice(x,y)));\nassert.match(html,/context\\?\\.gaze\\?':gaze:'/);\nassert.match(html,/NoirRig.cardFlightPose\\(flight,Math.max.*?\\.drawn\\.p/);\nconsole.log(JSON.stringify({models:3,poses,steps,components,maxError,maxStep,refreshRateIndependent:true,nonHeadGeometryUnchanged:true,publicPositionsOnly:true}));\n",str(p)],check=True)
+
+"""Phase-synchronized character card gestures; preserve original rigid model parts."""
+from pathlib import Path
+import hashlib,sys
+p=Path(sys.argv[1]);raw=p.read_bytes()
+assert hashlib.sha256(raw).hexdigest()=='ae1a305c5a8b0fec75677b8ccc7b1f52b74d0b256298d8804bd1510de5c0f5a1'
+s=raw.decode()
+def sub(a,b):
+ global s
+ assert s.count(a)==1,(a[:100],s.count(a))
+ s=s.replace(a,b)
+helper="""// Use a continuous lateral weight rather than switching abruptly at yaw=0.
+// These are gestures, not hand IK: existing short arms retain their exact length.
+function reachMotion(profile,role,elapsed,paired,yaw){
+ const u=clamp(elapsed),split=paired?.65:1,p=clamp(u/split);
+ const pulse=(x,a,b,c,d)=>smooth((x-a)/(b-a))*(1-smooth((x-c)/(d-c)));
+ const draw=role==='draw',take=draw?pulse(p,0,.20,.53,1):pulse(p,0,.13,.25,.56);
+ const discard=draw&&paired?pulse(u,.65,.78,.86,1):0;
+ const scale=profile==='yuzuko'?.85:profile==='tomao'?1.08:1;
+ const side=smooth(clamp((yaw+.32)/.64));
+ const arm=(left)=>{
+  const w=left?1-side:side,sign=left?-1:1;
+  const rx=-scale*((draw?.26+.40*w:.12+.25*w)*take+.43*discard);
+  const rz=sign*scale*((.08+.14*w)*take+.12*discard);
+  return {rx,rz};
+ };
+ return {left:arm(true),right:arm(false),bundle:(.045+.055*side)*take+.075*discard,gesture:Math.max(take,discard)};
+}
+"""
+sub('function motion(data,base,t,mode=',helper+'function motion(data,base,t,mode=')
+sub("  if(g==='leaf'||g==='propLeaf')rz=.045*Math.sin(loop?phase*2+.15:t*3.5);", """  if(context?.reach&&(g==='armL'||g==='armR')){
+   const left=g==='armL',reach=left?context.reach.left:context.reach.right,idle=Math.sin((context.reachLoop??0)*Math.PI*2);
+   rx=reach.rx;rz=(left?1:-1)*.045*idle+reach.rz;
+  }
+  if(g==='leaf'||g==='propLeaf')rz=.045*Math.sin(loop?phase*2+.15:t*3.5);""")
+sub("  if(g==='bundle')rz=.06*Math.sin(loop?phase*2:t*3)+(mode==='draw'?.08*gesture:0);","""  if(g==='bundle')rz=context?.reach ? .06*Math.sin((context.reachLoop??0)*Math.PI*4)+context.reach.bundle:.06*Math.sin(loop?phase*2:t*3)+(mode==='draw'?.08*gesture:0);""")
+sub('attentionGoal,attentionTracker,handTransition','attentionGoal,attentionTracker,reachMotion,handTransition')
+sub("context={yaw,gesture};}if(watch)", """const total=clampFlightPhase((t-flight.start)/flight.duration),u=e.gl?total:Math.round(total*12)/12;
+ const reachLoop=e.gl?NoirRig.idlePhase(t/1000+i*.48,0):(o.idlePhase??0);
+ const reach=NoirRig.reachMotion(o.profile,actor?'draw':'offer',u,flight.paired,yaw);
+ context={yaw,gesture,reach,reachLoop,reachKey:(actor?'draw':'offer')+':'+u+':'+flight.paired+':'+reachLoop};
+ }if(watch)""")
+sub('function updateFigures(t){\n', 'function clampFlightPhase(t){return Math.max(0,Math.min(1,t));}\nfunction updateFigures(t){\n')
+sub("+(context?.gaze?':gaze:'+context.gaze.yaw+':'+context.gaze.pitch:'');if(o.poseKey===key)", "+(context?.gaze?':gaze:'+context.gaze.yaw+':'+context.gaze.pitch:'')+(context?.reachKey?':reach:'+context.reachKey:'');if(o.poseKey===key)")
+p.write_bytes(s.encode());print('card gesture candidate',hashlib.sha256(p.read_bytes()).hexdigest())
+
+subprocess.run(["node","-e","const fs=require('node:fs'),assert=require('node:assert/strict');\nconst html=fs.readFileSync(process.argv[1],'utf8'),a=html.indexOf('/* Pure articulated part animation.'),b=html.indexOf('/* Screen-space card selection',a);\nconst rig=new Function('module',html.slice(a,b)+';return module.exports')({exports:{}});\nconst s=html.indexOf('globalThis.NoirCharacters=')+'globalThis.NoirCharacters='.length,z=html.indexOf('</script>',s);\nconst models=new Function('return '+html.slice(s,z).trim().replace(/;\\s*$/,''))();\nconst values=g=>[g.left.rx,g.left.rz,g.right.rx,g.right.rz,g.bundle,g.gesture];\nconst diff=(a,b)=>Math.max(...values(a).map((x,i)=>Math.abs(x-values(b)[i])));\nlet trajectory=0,joins=0,poses=0,maxStep=0,maxJoin=0,maxError=0,components=0;\nfor(const [name,data] of Object.entries(models)){\n const base=rig.decode(data),palette=new Float32Array(data.parts.length*16);\n for(const role of ['draw','offer'])for(const paired of [false,true])for(const yaw of [-.42,0,.42]){\n  const get=t=>rig.reachMotion(name,role,t,paired,yaw);\n  let prev=get(0);\n  assert(values(prev).every(v=>v===0));assert(values(get(1)).every(v=>v===0));\n  for(let i=0;i<=1000;i++){\n   const g=get(i/1000);assert(values(g).every(v=>Number.isFinite(v)&&Math.abs(v)<=1));\n   const step=diff(g,prev);assert(step<.02);maxStep=Math.max(maxStep,step);prev=g;trajectory++;\n  }\n  if(paired){const d=diff(get(.65-1e-6),get(.65+1e-6));assert(d<1e-8);maxJoin=Math.max(maxJoin,d);joins++;}\n  const left=rig.reachMotion(name,role,.2,paired,-1e-6),right=rig.reachMotion(name,role,.2,paired,1e-6);\n  assert(diff(left,right)<1e-5);\n  for(const t of [.2,.8]){\n   const mode=role==='draw'?'draw':'react',ctx={yaw,gesture:.5,gaze:{yaw:.1,pitch:.05}},reach=get(t);\n   const actual=rig.motion(data,base,t,mode,name,{...ctx,reach,reachLoop:.3});\n   const old=rig.motion(data,base,t,mode,name,ctx);\n   rig.motion(data,base,t,mode,name,{...ctx,reach,reachLoop:.3},null,palette);\n   data.parts.forEach((part,j)=>{const m=palette.subarray(j*16,j*16+16);\n    for(let c=0;c<3;c++){let len=Math.hypot(m[c*4],m[c*4+1],m[c*4+2]);assert(Math.abs(len-1)<1e-6);}\n    for(let k=part.start*8;k<(part.start+part.count)*8;k+=8)for(let c=0;c<3;c++){\n     const v=m[c]*base[k]+m[c+4]*base[k+1]+m[c+8]*base[k+2]+m[c+12],e=Math.abs(v-actual[k+c]);assert(e<1e-6);maxError=Math.max(maxError,e);components++;\n     if(!['armL','armR','bundle'].includes(part.group))assert.equal(actual[k+c],old[k+c]);\n    }\n   });poses++;\n  }\n }\n assert(rig.reachMotion(name,'draw',.85,true,0).gesture>0);\n assert.equal(rig.reachMotion(name,'offer',.85,true,0).gesture,0);\n const l=rig.reachMotion(name,'draw',.3,false,-.42),r=rig.reachMotion(name,'draw',.3,false,.42);\n assert(Math.abs(l.left.rx)>Math.abs(l.right.rx));assert(Math.abs(r.right.rx)>Math.abs(r.left.rx));\n}\nassert.match(html,/reachMotion\\(o.profile,actor\\?'draw':'offer',u,flight.paired,yaw\\)/);\nassert.match(html,/context\\?\\.reachKey\\?':reach:'/);\nconsole.log(JSON.stringify({models:3,trajectory,joins,maxJoin,maxStep,poses,components,maxError,continuousArmSelection:true,rigidPartsPreserved:true,discardGesture:true}));\n",str(p)],check=True)
