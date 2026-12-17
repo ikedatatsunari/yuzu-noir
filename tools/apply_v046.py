@@ -891,3 +891,140 @@ sub('getFoleyStats:()=>','getUXMetrics:()=>uxMonitor.report(),getFoleyStats:()=>
 p.write_bytes(s.encode());print('product pacing and telemetry candidate',hashlib.sha256(p.read_bytes()).hexdigest())
 
 subprocess.run(["node","-e","const fs=require('node:fs'),assert=require('node:assert/strict');\nconst html=fs.readFileSync(process.argv[1],'utf8'),a=html.indexOf('/* Product performance'),b=html.indexOf('const uxMonitor=NoirUX.monitor();',a);\nconst ux=new Function(html.slice(a,b)+';return NoirUX')();\nconst regular=ux.frames(Array(600).fill(1000/60));assert(Math.abs(regular.fps-60)<1e-10&&Math.abs(regular.onePercentLow-60)<1e-10);\nconst stress=ux.frames([...Array(594).fill(10),...Array(6).fill(100)]);\nassert.equal(stress.onePercentLow,10);assert.equal(stress.p99,10);assert(stress.fps>90);\nconst ring=ux.ring(3);[1,2,3,4,5,NaN,-1].forEach(x=>ring.push(x));assert.deepEqual(ring.values().sort(),[3,4,5]);ring.clear();assert.equal(ring.values().length,0);\nconst m=ux.monitor(),token={};m.draw(100);m.draw(116);\nm.accept(token,120,113);m.submit(token,144);assert.equal(m.report().handlerToSubmitMs.p95,24);assert.equal(m.report().eventToSubmitMs.p95,31);\nm.accept(token,160,999);m.submit(token,170);assert.equal(m.report().eventToSubmitMs.count,2);\nm.accept(token,180,170);m.submit({},200);assert.equal(m.report().discardedInputs,1);\nm.accept(token,210,209);m.reset();assert.equal(m.report().discardedInputs,2);assert.equal(m.report().frameIntervals.count,0);assert.equal(m.report().handlerToSubmitMs.count,0);\nfor(let i=0;i<1000;i++){m.draw(i*16);m.accept(token,i*16,i*16);m.submit(token,i*16+5);}\nassert.equal(m.report().frameIntervals.count,600);assert.equal(m.report().handlerToSubmitMs.count,128);\nconst start=html.indexOf('function schedule(previousPaired=false){',html.indexOf('function perform(i)')),end=html.indexOf('function newGame(',start);\nconst f=html.slice(html.indexOf('function finishFlight(expected)'),html.indexOf('function perform(i)'));\nconst sim=new Function('NoirUX',`\n let timer,active=true,state={loser:null,turn:1,steps:1,seed:1},flight={},deal=null,modal=false,refreshes=0,moves=0,settings={speed:'normal',difficulty:'normal'};\n let queued=null,delay=null;function setTimeout(fn,ms){queued=fn;delay=ms;return 1;}function clearTimeout(){queued=null;}\n function modalOpen(){return modal;}function refresh(){refreshes++;}function perform(i){moves++;flight={};}\n const R={view:()=>({}),rng:()=>()=>.5,choose:()=>0};\n `+html.slice(start,end)+f+`\n return {schedule,finishFlight,token:()=>flight,run(){const q=queued;queued=null;q?.();},status:()=>({delay,queued:!!queued,moves,refreshes}),setModal:x=>modal=x,setTurn:x=>state.turn=x};\n `)(ux);\nconst t=sim.token();assert(sim.finishFlight(t));assert.equal(sim.status().delay,90);assert(!sim.finishFlight(t));sim.setModal(true);sim.run();assert.equal(sim.status().delay,150);assert.equal(sim.status().moves,0);sim.setModal(false);sim.run();assert.equal(sim.status().moves,1);sim.setTurn(0);sim.finishFlight(sim.token());assert(!sim.status().queued);\nconst cases=[];for(const [speed,d] of [['fast',240],['normal',580],['slow',950]])for(const paired of [false,true]){\n const flight=d*(paired?1.45:1),old=Math.ceil(flight/(d+120))*(d+120),candidate=flight+ux.turnDelay(speed,false,paired);\n // The old timer polled on duration+120. Compare actual arithmetic, not claim universal savings.\n assert(candidate<=old);cases.push({speed,paired,oldTurnMs:old,newTurnMs:candidate,deltaMs:candidate-old});\n}\nassert.match(html,/if\\(flight&&!document.hidden\\)uxMonitor.accept\\(flight,handler,ev\\?\\.timeStamp\\)/);\nassert.match(html,/uxMonitor.submit\\(frameFlight,submitEnd\\)/);\nassert(!/fetch\\(|XMLHttpRequest|sendBeacon|localStorage/.test(html.slice(a,b)));\nconsole.log(JSON.stringify({ringLimit:600,inputLimit:128,onePercentLow:true,percentiles:true,simulatedScheduler:true,localOnly:true,cases}));\n",str(p)],check=True)
+
+"""Opt-in, data-driven story integration; no canonical narrative authored here."""
+from pathlib import Path
+import hashlib,sys
+p=Path(sys.argv[1]);raw=p.read_bytes()
+assert hashlib.sha256(raw).hexdigest()=='e773a111a268fd9cd7aa8d13487f113f69080f29c846d55836506cdc622bc311'
+s=raw.decode()
+def sub(a,b):
+ global s
+ assert s.count(a)==1,(a[:100],s.count(a))
+ s=s.replace(a,b)
+helper="""<script type="application/json" id="noirStoryData">null</script><script>/* NOIR Story Pack v1: narrative only, no rule mutation or network. */
+(function(root){'use strict';
+ const ids=['player','thief','yuzuko','tomao','narrator'],events=['draw','pair','out','end'];
+ const names={player:'あなた',thief:'ゆずドロボー',yuzuko:'ユズ子',tomao:'トマ男',narrator:'語り手'};
+ const own=(o,k)=>Object.prototype.hasOwnProperty.call(o,k);
+ const obj=x=>!!x&&Object.getPrototypeOf(x)===Object.prototype;
+ const id=x=>typeof x==='string'&&/^[a-z][a-z0-9_-]{0,47}$/.test(x)&&!['constructor','prototype','__proto__'].includes(x);
+ const str=(x,n)=>typeof x==='string'&&x.trim().length>0&&x.length<=n;
+ const count=x=>Number.isInteger(x)&&x>=0&&x<=100000;
+ const keys=(o,allowed)=>obj(o)&&Object.keys(o).every(k=>allowed.includes(k));
+ function check(ok,where){if(!ok)throw Error('Story pack: '+where);}
+ function compile(raw){
+  if(raw===null)return null;
+  check(keys(raw,['schema','id','revision','world','cast','dialogue','chapters'])&&raw.schema===1&&id(raw.id)&&count(raw.revision),'header');
+  const world=raw.world??{},cast=raw.cast??{},dialogue=raw.dialogue??{},chapters=raw.chapters??[];
+  check(keys(world,['subtitle','intro'])&&(!own(world,'subtitle')||str(world.subtitle,100))&&(!own(world,'intro')||str(world.intro,1000)),'world');
+  check(keys(cast,ids),'cast');
+  for(const [k,v] of Object.entries(cast))check(keys(v,['name','bio'])&&(!own(v,'name')||str(v.name,40))&&(!own(v,'bio')||str(v.bio,2000)),'cast '+k);
+  check(keys(dialogue,ids.slice(1,4)),'dialogue');
+  for(const [k,v] of Object.entries(dialogue)){check(keys(v,events),'dialogue '+k);for(const [event,lines] of Object.entries(v))check(Array.isArray(lines)&&lines.length>0&&lines.length<=50&&lines.every(t=>str(t,200)),event);}
+  check(Array.isArray(chapters)&&chapters.length<=100,'chapters');
+  const prior=new Map();
+  for(const c of chapters){
+   check(keys(c,['id','title','unlock','start','nodes'])&&id(c.id)&&!prior.has(c.id)&&str(c.title,100)&&id(c.start)&&Array.isArray(c.nodes)&&c.nodes.length>0&&c.nodes.length<=250,'chapter');
+   const u=c.unlock??{};check(keys(u,['games','wins','requires','choices'])&&(!own(u,'games')||count(u.games))&&(!own(u,'wins')||count(u.wins)),'unlock '+c.id);
+   const requires=u.requires??[],choices=u.choices??[];
+   check(Array.isArray(requires)&&requires.length<=100&&requires.every(x=>prior.has(x)),'prerequisite '+c.id);
+   check(Array.isArray(choices)&&choices.length<=100,'choice prerequisites');
+   for(const r of choices){check(keys(r,['chapter','node','option'])&&prior.has(r.chapter)&&id(r.node)&&id(r.option),'choice prerequisite');const n=prior.get(r.chapter).nodes.find(n=>n.id===r.node);check(!!n?.choices?.some(o=>o.id===r.option),'unknown prerequisite choice');}
+   const byId=new Map();
+   for(const n of c.nodes){
+    check(keys(n,['id','speaker','text','next','choices'])&&id(n.id)&&!byId.has(n.id)&&ids.includes(n.speaker)&&str(n.text,2000),'node '+c.id);
+    if(own(n,'choices')){check(!own(n,'next')&&Array.isArray(n.choices)&&n.choices.length>=2&&n.choices.length<=6,'choices '+n.id);const seen=new Set();for(const o of n.choices){check(keys(o,['id','label','next'])&&id(o.id)&&!seen.has(o.id)&&str(o.label,120)&&(o.next===null||id(o.next)),'option');seen.add(o.id);}}
+    else check(own(n,'next')&&(n.next===null||id(n.next)),'next '+n.id);
+    byId.set(n.id,n);
+   }
+   const visited=new Set(),stack=new Set();
+   function visit(k){if(k===null)return;check(byId.has(k)&&!stack.has(k),'unknown/cyclic path '+c.id);if(visited.has(k))return;stack.add(k);const n=byId.get(k);for(const t of n.choices?n.choices.map(o=>o.next):[n.next])visit(t);stack.delete(k);visited.add(k);}
+   visit(c.start);check(visited.size===byId.size,'unreachable node '+c.id);prior.set(c.id,c);
+  }
+  // Clone the validated JSON so external mutation cannot change the compiled data.
+  const pack=JSON.parse(JSON.stringify({schema:1,id:raw.id,revision:raw.revision,world,cast,dialogue,chapters}));
+  function freeze(x){if(x&&typeof x==='object'){Object.values(x).forEach(freeze);Object.freeze(x);}return x;}
+  return freeze(pack);
+ }
+ function speaker(pack,k){return pack?.cast[k]?.name??names[k]??'';}
+ function line(pack,actor,event,seed,step){
+  const k=ids[actor];if(actor<1||actor>3||!events.includes(event))return '';
+  const list=pack?.dialogue[k]?.[event];if(!list?.length)return '';
+  let h=(seed^Math.imul(step+1,0x9e3779b9)^Math.imul(actor,0x85ebca6b))>>>0;h=Math.imul(h^(h>>>16),0x7feb352d)>>>0;
+  return speaker(pack,k)+'「'+list[h%list.length]+'」';
+ }
+ function cursor(chapter,path){
+  let node=chapter.start;
+  for(const item of path){
+   const n=chapter.nodes.find(n=>n.id===node);if(!n||!obj(item)||item.node!==node)return undefined;
+   if(n.choices){const o=n.choices.find(o=>o.id===item.option);if(!o)return undefined;node=o.next;}
+   else{if(item.option!==null)return undefined;node=n.next;}
+  }
+  return node;
+ }
+ function clean(pack,raw){
+  const paths=Object.create(null);if(!pack||!obj(raw)||raw.schema!==1||raw.pack!==pack.id||!obj(raw.paths))return {schema:1,pack:pack?.id??null,paths};
+  for(const c of pack.chapters){const path=raw.paths[c.id];if(!Array.isArray(path)||path.length>c.nodes.length)continue;
+   // Keep the valid prefix when a later revision edits a node, never grant a completion from an invalid suffix.
+   const valid=[];for(const step of path){if(!obj(step))break;const item={node:step.node,option:step.option};if(cursor(c,[...valid,item])===undefined)break;valid.push(item);}if(valid.length)paths[c.id]=valid;
+  }
+  return {schema:1,pack:pack.id,paths};
+ }
+ function session(pack,raw=null){
+  let state=clean(pack,raw);
+  const chapter=k=>pack?.chapters.find(c=>c.id===k);
+  const path=k=>state.paths[k]??[];
+  const done=k=>{const c=chapter(k);return !!c&&cursor(c,path(k))===null;};
+  function unlocked(k,stats={}){const c=chapter(k);if(!c)return false;const u=c.unlock??{};return (stats.games??0)>=(u.games??0)&&(stats.wins??0)>=(u.wins??0)&&(u.requires??[]).every(done)&&(u.choices??[]).every(r=>done(r.chapter)&&path(r.chapter).some(x=>x.node===r.node&&x.option===r.option));}
+  return {
+   list(stats){return (pack?.chapters??[]).map(c=>({id:c.id,title:c.title,unlocked:unlocked(c.id,stats),done:done(c.id)}));},
+   current(k,stats){if(!unlocked(k,stats)||done(k))return null;const c=chapter(k);return c.nodes.find(n=>n.id===cursor(c,path(k)))??null;},
+   advance(k,option,stats){if(!unlocked(k,stats)||done(k))return false;const c=chapter(k),n=c.nodes.find(n=>n.id===cursor(c,path(k)));if(!n||(n.choices?!n.choices.some(o=>o.id===option):option!==null))return false;state.paths[k]=[...path(k),{node:n.id,option}];return true;},
+   snapshot(){return JSON.parse(JSON.stringify(state));}
+  };
+ }
+ const api={compile,speaker,line,session};if(typeof module!=='undefined')module.exports=api;else root.NoirStory=api;
+})(globalThis);</script>"""
+sub('<script>/* NOIR dialogue:',helper+'<script>/* NOIR dialogue:')
+sub('<div>柚子と真夜中の遊戯室</div><p>蝋燭の灯る遊戯室で、最後のジョーカーを巡る一夜。','<div id="storySubtitle">柚子と真夜中の遊戯室</div><p><span id="storyIntro">蝋燭の灯る遊戯室で、最後のジョーカーを巡る一夜。</span>')
+sub('<button class="ghost" id="resume" hidden>', '<button class="ghost" id="storyOpen" hidden>物語を読む</button><button class="ghost" id="resume" hidden>')
+sub('<button class="ghost" id="closeResult">', '<button class="ghost" id="storyResultOpen" hidden>物語を読む</button><button class="ghost" id="closeResult">')
+sub('<div id="recordsPanel" class="modal" hidden>',"""<div id="storyPanel" class="modal" hidden><section class="dialog" role="dialog" aria-modal="true" aria-labelledby="storyTitle"><h2 id="storyTitle">物語</h2><div id="storyChapterList"></div><p id="storySpeaker" class="detail" hidden></p><p id="storyText" style="white-space:pre-wrap;text-align:left;overflow-wrap:anywhere" hidden></p><div id="storyChoices"></div><p id="storyNotice" class="muted" role="status"></p><button class="ghost" id="storyClose">閉じる</button></section></div><div id="recordsPanel" class="modal" hidden>""")
+runtime="""// Pack remains inactive unless a validated authored JSON document is embedded.
+let storyPack=null,storyRuntime=null,storyStorage=true,storyError=null,storyChapter=null,storyReturnFocus=null;
+try{storyPack=NoirStory.compile(JSON.parse($('noirStoryData').textContent));}catch(err){storyError=String(err.message||err);}
+const storyKey=storyPack?'noir.story.v1.'+storyPack.id:null;
+if(storyPack){
+ let progress=null;try{progress=JSON.parse(localStorage.getItem(storyKey)||'null');}catch{storyStorage=false;}
+ storyRuntime=NoirStory.session(storyPack,progress);
+ if(storyPack.world.subtitle)$('storySubtitle').textContent=storyPack.world.subtitle;
+ if(storyPack.world.intro)$('storyIntro').textContent=storyPack.world.intro;
+ $('storyOpen').hidden=$('storyResultOpen').hidden=!storyPack.chapters.length;
+}
+function storySave(){try{localStorage.setItem(storyKey,JSON.stringify(storyRuntime.snapshot()));}catch{storyStorage=false;}}
+function storyRender(){
+ if(!storyRuntime)return;const stats=NoirRecords.summary(book),list=$('storyChapterList'),speaker=$('storySpeaker'),text=$('storyText'),choices=$('storyChoices');
+ list.replaceChildren();choices.replaceChildren();speaker.hidden=text.hidden=true;$('storyNotice').textContent=storyStorage?'':'物語の進行を保存できません。';
+ const button=(parent,label,action,disabled=false)=>{const b=document.createElement('button');b.type='button';b.className='ghost';b.textContent=label;b.disabled=disabled;b.onclick=action;parent.append(b);return b;};
+ if(storyChapter){const n=storyRuntime.current(storyChapter,stats);if(n){
+  $('storyTitle').textContent=storyPack.chapters.find(c=>c.id===storyChapter).title;
+  speaker.hidden=text.hidden=false;speaker.textContent=NoirStory.speaker(storyPack,n.speaker);text.textContent=n.text;
+  const advance=option=>{if(storyRuntime.advance(storyChapter,option,stats)){storySave();storyRender();}};
+  if(n.choices)for(const o of n.choices)button(choices,o.label,()=>advance(o.id));else button(choices,n.next===null?'章を終える':'次へ',()=>advance(null));
+  button(choices,'章一覧へ',()=>{storyChapter=null;storyRender();});choices.querySelector('button')?.focus();return;
+ }}
+ storyChapter=null;$('storyTitle').textContent='物語';
+ for(const c of storyRuntime.list(stats))button(list,c.title+(c.done?'（読了）':c.unlocked?'':'（未解放）'),()=>{storyChapter=c.id;storyRender();},c.done||!c.unlocked);
+}
+function storyOpen(ev){if(!storyRuntime||!storyPack.chapters.length)return;storyReturnFocus=ev.currentTarget;storyChapter=null;$('storyPanel').hidden=false;storyRender();$('storyClose').focus();}
+$('storyOpen').onclick=storyOpen;$('storyResultOpen').onclick=storyOpen;
+$('storyClose').onclick=()=>{$('storyPanel').hidden=true;storyReturnFocus?.focus();};
+"""
+sub('function renderDaily(){',runtime+'function renderDaily(){')
+sub('const text=NoirDialogue.line(state.seed,state.steps,actor,event);','const text=NoirStory.line(storyPack,actor,event,state.seed,state.steps)||NoirDialogue.line(state.seed,state.steps,actor,event);')
+sub("'directorPanel','recordsPanel'].some(id=>!$(id).hidden);}", "'directorPanel','recordsPanel','storyPanel'].some(id=>!$(id).hidden);}")
+sub('getUXMetrics:()=>','getStoryStatus:()=>({active:!!storyPack,chapters:storyPack?.chapters.length??0,error:storyError}),getUXMetrics:()=>')
+p.write_bytes(s.encode());print('story integration candidate',hashlib.sha256(p.read_bytes()).hexdigest())
+
+subprocess.run(["node","-e","const fs=require('node:fs'),assert=require('node:assert/strict');\nconst html=fs.readFileSync(process.argv[1],'utf8'),a=html.indexOf('/* NOIR Story Pack v1:'),b=html.indexOf('</script>',a);\nconst api=new Function('module',html.slice(a,b)+';return module.exports')({exports:{}});\nconst sample={schema:1,id:'test_only',revision:1,world:{intro:'TEST <b>literal</b>'},cast:{thief:{name:'TEST A'}},dialogue:{thief:{draw:['TEST line']}},chapters:[\n {id:'one',title:'TEST 1',start:'first',nodes:[{id:'first',speaker:'narrator',text:'TEST',choices:[{id:'left',label:'TEST A',next:'end_a'},{id:'right',label:'TEST B',next:'end_b'}]},{id:'end_a',speaker:'thief',text:'TEST A',next:null},{id:'end_b',speaker:'yuzuko',text:'TEST B',next:null}]},\n {id:'two',title:'TEST 2',unlock:{games:2,wins:1,requires:['one'],choices:[{chapter:'one',node:'first',option:'left'}]},start:'end',nodes:[{id:'end',speaker:'player',text:'TEST',next:null}]}\n]};\nconst S=api.compile(sample),stats={games:2,wins:1},zero={games:0,wins:0};\nassert.equal(api.compile(null),null);assert.equal(api.line(null,1,'draw',1,0),'');assert.equal(api.line(S,1,'draw',5,3),'TEST A「TEST line」');assert.equal(api.line(S,2,'draw',5,3),'');assert(Object.isFrozen(S.chapters[0].nodes[0]));\nconst session=api.session(S);assert.deepEqual(session.list(zero).map(x=>x.unlocked),[true,false]);assert.equal(session.current('one',stats).id,'first');\nassert(!session.advance('two',null,stats));assert(!session.advance('one','invalid',stats));assert(session.advance('one','left',stats));\nassert.equal(session.current('one',stats).id,'end_a');const resumed=api.session(S,session.snapshot());assert.equal(resumed.current('one',stats).id,'end_a');assert(resumed.advance('one',null,stats));assert(!resumed.advance('one',null,stats));assert.deepEqual(resumed.list(zero).map(x=>x.unlocked),[true,false]);assert.deepEqual(resumed.list(stats).map(x=>x.unlocked),[true,true]);assert(resumed.advance('two',null,stats));assert(resumed.list(stats).every(x=>x.done));\nconst other=api.session(S);assert(other.advance('one','right',stats));assert(other.advance('one',null,stats));assert(!other.list(stats)[1].unlocked);\nconst revision=structuredClone(sample);revision.revision=2;revision.chapters[0].nodes[0].choices[0].next='end_b';revision.chapters[0].nodes[0].choices[1].next='end_a';const revised=api.session(api.compile(revision),session.snapshot());assert.equal(revised.current('one',stats).id,'end_b');\nconst invalid=api.session(S,{schema:1,pack:'test_only',paths:{one:[{node:'first',option:'bad'},{node:'end_a',option:null}]}});assert.equal(invalid.current('one',stats).id,'first');\nlet rejected=0;\nfor(const mutate of [\n p=>p.schema=2,p=>p.id='constructor',p=>p.revision=-1,p=>p.world.intro='x'.repeat(1001),p=>p.cast.fake={},p=>p.dialogue.thief.draw=[],p=>p.chapters[0].id='two',p=>p.chapters[0].start='missing',p=>p.chapters[0].nodes[0].choices[0].next='first',p=>p.chapters[0].nodes[0].choices[0].next='missing',p=>p.chapters[0].nodes[0].choices[0].id='right',p=>p.chapters[1].unlock.requires=['two'],p=>p.chapters[1].unlock.choices[0].option='missing',p=>p.chapters[0].nodes.push({id:'unused',speaker:'player',text:'TEST',next:null}),p=>p.chapters[0].nodes[0].next=null,p=>p.chapters[0].nodes[0].speaker='other',\n]){const p=structuredClone(sample);mutate(p);assert.throws(()=>api.compile(p));rejected++;}\nconst noPack=api.session(null);assert.deepEqual(noPack.list(stats),[]);\nassert.match(html,/<script type=\"application\\/json\" id=\"noirStoryData\">null<\\/script>/);\nassert.match(html,/id=\"storyOpen\" hidden/);assert.match(html,/id=\"storyResultOpen\" hidden/);assert.match(html,/id=\"storyPanel\" class=\"modal\" hidden/);\nassert.match(html,/text.textContent=n.text/);assert.match(html,/NoirStory.line\\(storyPack,actor,event,state.seed,state.steps\\)\\|\\|NoirDialogue.line/);\nassert(!/\\bfetch\\(|\\.hands|localStorage|NoirRules/.test(html.slice(a,b)));\nconsole.log(JSON.stringify({schemaRejections:rejected,paths:2,roundTrip:true,revisionPrefixMigration:true,unlockByWinsAndChoice:true,originalDialogueFallback:true,noPackDormant:true,noRuleAccess:true}));\n// Exercise the actual DOM integration through a minimal DOM/storage test double.\nconst r0=html.indexOf('// Pack remains inactive unless'),r1=html.indexOf('function renderDaily(){',r0);\nconst mk=()=>({hidden:true,textContent:'',children:[],replaceChildren(){this.children=[]},append(x){this.children.push(x)},querySelector(){return this.children[0]},focus(){this.focused=true}});\nconst elements=Object.fromEntries(['noirStoryData','storySubtitle','storyIntro','storyOpen','storyResultOpen','storyChapterList','storySpeaker','storyText','storyChoices','storyNotice','storyTitle','storyPanel','storyClose'].map(k=>[k,mk()]));\nelements.noirStoryData.textContent=JSON.stringify(sample);const saved=new Map();\nconst runtime=new Function('NoirStory','elements','saved',`\n const $=id=>elements[id],localStorage={getItem:k=>saved.get(k)??null,setItem:(k,v)=>saved.set(k,v)},document={createElement:()=>({textContent:'',focus(){}})},book={},NoirRecords={summary:()=>({games:2,wins:1})};\n `+html.slice(r0,r1)+`;return {storyPack,storyRuntime};`)(api,elements,saved);\nassert(runtime.storyPack);assert(!elements.storyOpen.hidden);assert.equal(elements.storyIntro.textContent,'TEST <b>literal</b>');\nelements.storyOpen.onclick({currentTarget:elements.storyOpen});assert(!elements.storyPanel.hidden);\nelements.storyChapterList.children[0].onclick();assert.equal(elements.storyText.textContent,'TEST');elements.storyChoices.children[0].onclick();assert.equal(elements.storyText.textContent,'TEST A');elements.storyChoices.children[0].onclick();assert(elements.storyChapterList.children[0].disabled);assert(!elements.storyChapterList.children[1].disabled);assert(saved.has('noir.story.v1.test_only'));\nelements.storyClose.onclick();assert(elements.storyPanel.hidden&&elements.storyOpen.focused);\nconsole.log(JSON.stringify({domMockIntegration:true,branchButtons:true,unlockUI:true,storageWrite:true,closeFocus:true}));\n",str(p)],check=True)
