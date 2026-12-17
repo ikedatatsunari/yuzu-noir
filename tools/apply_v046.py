@@ -784,3 +784,60 @@ sub("+(context?.gaze?':gaze:'+context.gaze.yaw+':'+context.gaze.pitch:'');if(o.p
 p.write_bytes(s.encode());print('card gesture candidate',hashlib.sha256(p.read_bytes()).hexdigest())
 
 subprocess.run(["node","-e","const fs=require('node:fs'),assert=require('node:assert/strict');\nconst html=fs.readFileSync(process.argv[1],'utf8'),a=html.indexOf('/* Pure articulated part animation.'),b=html.indexOf('/* Screen-space card selection',a);\nconst rig=new Function('module',html.slice(a,b)+';return module.exports')({exports:{}});\nconst s=html.indexOf('globalThis.NoirCharacters=')+'globalThis.NoirCharacters='.length,z=html.indexOf('</script>',s);\nconst models=new Function('return '+html.slice(s,z).trim().replace(/;\\s*$/,''))();\nconst values=g=>[g.left.rx,g.left.rz,g.right.rx,g.right.rz,g.bundle,g.gesture];\nconst diff=(a,b)=>Math.max(...values(a).map((x,i)=>Math.abs(x-values(b)[i])));\nlet trajectory=0,joins=0,poses=0,maxStep=0,maxJoin=0,maxError=0,components=0;\nfor(const [name,data] of Object.entries(models)){\n const base=rig.decode(data),palette=new Float32Array(data.parts.length*16);\n for(const role of ['draw','offer'])for(const paired of [false,true])for(const yaw of [-.42,0,.42]){\n  const get=t=>rig.reachMotion(name,role,t,paired,yaw);\n  let prev=get(0);\n  assert(values(prev).every(v=>v===0));assert(values(get(1)).every(v=>v===0));\n  for(let i=0;i<=1000;i++){\n   const g=get(i/1000);assert(values(g).every(v=>Number.isFinite(v)&&Math.abs(v)<=1));\n   const step=diff(g,prev);assert(step<.02);maxStep=Math.max(maxStep,step);prev=g;trajectory++;\n  }\n  if(paired){const d=diff(get(.65-1e-6),get(.65+1e-6));assert(d<1e-8);maxJoin=Math.max(maxJoin,d);joins++;}\n  const left=rig.reachMotion(name,role,.2,paired,-1e-6),right=rig.reachMotion(name,role,.2,paired,1e-6);\n  assert(diff(left,right)<1e-5);\n  for(const t of [.2,.8]){\n   const mode=role==='draw'?'draw':'react',ctx={yaw,gesture:.5,gaze:{yaw:.1,pitch:.05}},reach=get(t);\n   const actual=rig.motion(data,base,t,mode,name,{...ctx,reach,reachLoop:.3});\n   const old=rig.motion(data,base,t,mode,name,ctx);\n   rig.motion(data,base,t,mode,name,{...ctx,reach,reachLoop:.3},null,palette);\n   data.parts.forEach((part,j)=>{const m=palette.subarray(j*16,j*16+16);\n    for(let c=0;c<3;c++){let len=Math.hypot(m[c*4],m[c*4+1],m[c*4+2]);assert(Math.abs(len-1)<1e-6);}\n    for(let k=part.start*8;k<(part.start+part.count)*8;k+=8)for(let c=0;c<3;c++){\n     const v=m[c]*base[k]+m[c+4]*base[k+1]+m[c+8]*base[k+2]+m[c+12],e=Math.abs(v-actual[k+c]);assert(e<1e-6);maxError=Math.max(maxError,e);components++;\n     if(!['armL','armR','bundle'].includes(part.group))assert.equal(actual[k+c],old[k+c]);\n    }\n   });poses++;\n  }\n }\n assert(rig.reachMotion(name,'draw',.85,true,0).gesture>0);\n assert.equal(rig.reachMotion(name,'offer',.85,true,0).gesture,0);\n const l=rig.reachMotion(name,'draw',.3,false,-.42),r=rig.reachMotion(name,'draw',.3,false,.42);\n assert(Math.abs(l.left.rx)>Math.abs(l.right.rx));assert(Math.abs(r.right.rx)>Math.abs(r.left.rx));\n}\nassert.match(html,/reachMotion\\(o.profile,actor\\?'draw':'offer',u,flight.paired,yaw\\)/);\nassert.match(html,/context\\?\\.reachKey\\?':reach:'/);\nconsole.log(JSON.stringify({models:3,trajectory,joins,maxJoin,maxStep,poses,components,maxError,continuousArmSelection:true,rigidPartsPreserved:true,discardGesture:true}));\n",str(p)],check=True)
+
+"""Character material refinement: stable tangent frames, mip normal variance and restrained sheen."""
+from pathlib import Path
+import hashlib,sys
+p=Path(sys.argv[1]);raw=p.read_bytes()
+assert hashlib.sha256(raw).hexdigest()=='1c318cbb603686fba80e2c842bf394f9744a9f2218c3730f8f90c4b99b41bfa1'
+s=raw.decode()
+def sub(a,b):
+ global s
+ assert s.count(a)==1,(a[:100],s.count(a))
+ s=s.replace(a,b)
+# Avoid adding view-dependent pseudo-grain on top of already-authored character normals.
+sub('if(uEconomy<.5&&uKind==7.){float grain=', 'if(uEconomy<.5&&uKind==7.&&uSurface<.5){float grain=')
+old='float rough=uRough;if(uSurface>.5&&uEconomy<.5){rough=clamp(texture(uRoughMap,vUV).g,.22,.96);vec3 dp1=dFdx(vP),dp2=dFdy(vP);vec2 du1=dFdx(vUV),du2=dFdy(vUV);float det=du1.x*du2.y-du1.y*du2.x;if(abs(det)>1e-9){vec3 T=(dp1*du2.y-dp2*du1.y)/det;T-=N*dot(T,N);if(length(T)>1e-7){T=normalize(T);vec3 B=normalize(cross(N,T))*sign(det);vec3 nm=texture(uNormalMap,vUV).xyz*2.-1.;N=normalize(mat3(T,B,N)*nm);}}}'
+new="""float rough=uRough,authoredRough=uRough;
+ bool mappedCharacter=uSurface>.5&&uEconomy<.5;
+ if(mappedCharacter){
+  authoredRough=clamp(texture(uRoughMap,vUV).g,.22,.96);
+  vec3 nm=texture(uNormalMap,vUV).xyz*2.-1.;
+  // Mipmap averaging shortens mixed normals. Broaden highlights rather than letting subpixel detail sparkle.
+  float variance=clamp(1.-dot(nm,nm),0.,.55);
+  rough=sqrt(clamp(authoredRough*authoredRough+.35*variance,.0484,.9216));
+  vec3 dp1=dFdx(vP),dp2=dFdy(vP);vec2 du1=dFdx(vUV),du2=dFdy(vUV);
+  float det=du1.x*du2.y-du1.y*du2.x;
+  if(abs(det)>1e-9){
+   vec3 T=(dp1*du2.y-dp2*du1.y)/det;
+   vec3 Braw=(dp2*du1.x-dp1*du2.x)/det;
+   T-=N*dot(T,N);
+   if(dot(T,T)>1e-14&&dot(Braw,Braw)>1e-14&&dot(nm,nm)>1e-8){
+    T=normalize(T);vec3 crossNT=cross(N,T);
+    // Handedness comes from the actual UV bitangent, including mirrored charts.
+    float hand=dot(crossNT,Braw)<0.?-1.:1.;
+    vec3 bumped=mat3(T,crossNT*hand,N)*nm;
+    N=normalize(bumped);
+   }
+  }
+ }"""
+sub(old,new)
+# Add a restrained stylized material lobe using existing roughness and albedo.
+# No additional textures, passes, or shader variant.
+anchor='if(uEconomy<.5){for(int j=0;j<2;j++)'
+sub(anchor,"""if(mappedCharacter){
+ // Rough cloth/fur receives a soft grazing sheen; smooth saturated fruit receives a small waxy reflection.
+ // Modulated by the existing albedo and shadow, not a replacement face texture.
+ float nv=clamp(dot(N,V),0.,1.),nl=max(dot(N,L),0.);
+ float edge=1.-nv,edge2=edge*edge;
+ float sheen=smoothstep(.63,.88,authoredRough)*edge2*edge*(.22+.78*nl)*.11;
+ vec3 h=L+V;float nh=max(dot(N,h*inversesqrt(max(dot(h,h),1e-12))),0.);
+ float spec=nh*nh;spec*=spec;spec*=spec;spec*=spec;spec*=spec;
+ float chroma=max(base.r,max(base.g,base.b))-min(base.r,min(base.g,base.b));
+ float coat=(1.-smoothstep(.28,.48,authoredRough))*smoothstep(.06,.28,chroma)*spec*nl*.10;
+ col+=(base*sheen+vec3(coat))*sh;
+ }
+ if(uEconomy<.5){for(int j=0;j<2;j++)""")
+p.write_bytes(s.encode());print('character material candidate',hashlib.sha256(p.read_bytes()).hexdigest())
+
+subprocess.run(["node","-e","const fs=require('node:fs'),assert=require('node:assert/strict'),crypto=require('node:crypto');\nconst html=fs.readFileSync(process.argv[1],'utf8');\nfunction models(s){const a=s.indexOf('globalThis.NoirCharacters=')+'globalThis.NoirCharacters='.length,b=s.indexOf('</script>',a);return new Function('return '+s.slice(a,b).trim().replace(/;\\s*$/,''))();}\nconst before={\"thief\":{\"vertices\":\"fcf9dd55c200fb02b5b8f7c2eca5e445972d342e37b3c2f06367b9b28449f80f\",\"texture\":\"705767dff59b2e9ff6e851b8be9509cfdc0895d7f93fbbc5eb9f83fb1672c390\",\"normalMap\":\"2e5624fadfea356aec52b423393a136aa6fc6c162d107514c95035dee409a937\",\"roughnessMap\":\"d4566320758424b5482b1f59ef56ff8a0e9309ecd1554bb284659e74254aba63\"},\"yuzuko\":{\"vertices\":\"c242cae152971e15d231f8b767feaaf1c2a1eee37dc8bb54b1a25fe4c2dfd3e4\",\"texture\":\"3c4265f7eed2c93a9e6520393ec8877b7092f111e48922ee80d665473a43c855\",\"normalMap\":\"8238dd2e8c3ccb2e81ebeba947f9213a6588104deea551cf125001f16769bb81\",\"roughnessMap\":\"b5fa0af3e68bf2a6c79761ea5a70a5a8be51473720717290756ef203825f4ce0\"},\"tomao\":{\"vertices\":\"9eb4cbd97bec4bc8760718ceff214cc419ae297c4fac0852e329f24f0dfb27d4\",\"texture\":\"b87c7be2bb04228b510845c08ab654eb4e95f4948565cbc757dccd3ac3fd481e\",\"normalMap\":\"af247eb40003842e35f69f4c05a5657d72e29f8dd8760cd7b97a1adff40a4a5c\",\"roughnessMap\":\"263638b47a2360ebc6429cbca055e514566e7b667e53c744e1e2a6b8068216e2\"}},after=models(html);\nconst hash=s=>crypto.createHash('sha256').update(s).digest('hex');\nlet preserved=0;\nfor(const key of Object.keys(before))for(const field of ['vertices','texture','normalMap','roughnessMap']){assert.equal(before[key][field],hash(after[key][field]));preserved++;}\nconst dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0),mul=(a,k)=>a.map(x=>x*k),sub=(a,b)=>a.map((x,i)=>x-b[i]),add=(a,b)=>a.map((x,i)=>x+b[i]);\nconst cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];\nconst norm=a=>mul(a,1/Math.hypot(...a));\nconst clamp=(x,a,b)=>Math.max(a,Math.min(b,x));\nconst smooth=(a,b,x)=>{const u=clamp((x-a)/(b-a),0,1);return u*u*(3-2*u);};\nlet seed=42;const rnd=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/2**32);\nlet cases=0,mirrored=0,maxError=0,roughCases=0,accentCases=0,maxAccent=0;\nfor(let i=0;i<20000;i++){\n const N=norm([rnd()+.01,rnd()+.01,rnd()+.01]),T=norm(cross(N,[0,0,1])),sign=i%2?1:-1,B=mul(cross(N,T),sign);\n const du1=[.2+rnd(),rnd()-.5],du2=[rnd()-.5,.2+rnd()];if(i%4<2)du2[1]*=-1;\n const det=du1[0]*du2[1]-du1[1]*du2[0];if(Math.abs(det)<1e-6)continue;\n const p1=add(mul(T,du1[0]),mul(B,du1[1])),p2=add(mul(T,du2[0]),mul(B,du2[1]));\n let tx=mul(sub(mul(p1,du2[1]),mul(p2,du1[1])),1/det);\n const br=mul(sub(mul(p2,du1[0]),mul(p1,du2[0])),1/det);\n tx=norm(sub(tx,mul(N,dot(tx,N))));const nt=cross(N,tx),bx=mul(nt,dot(nt,br)<0?-1:1);\n const err=Math.max(...sub(tx,T).map(Math.abs),...sub(bx,B).map(Math.abs));maxError=Math.max(maxError,err);assert(err<1e-9);if(sign<0)mirrored++;cases++;\n const authored=.22+rnd()*.74,v=rnd()*.55,rough=Math.sqrt(clamp(authored*authored+.35*v,.0484,.9216));assert(rough>=authored-1e-12&&rough<=.96+1e-12);assert(Math.abs(Math.sqrt(clamp(authored*authored,.0484,.9216))-authored)<1e-12);roughCases++;\n const nv=rnd(),nl=rnd(),nh=rnd(),chroma=rnd(),albedo=rnd();\n const sheen=smooth(.63,.88,authored)*(1-nv)**3*(.22+.78*nl)*.11;\n const coat=(1-smooth(.28,.48,authored))*smooth(.06,.28,chroma)*nh**32*nl*.10;\n const accent=albedo*sheen+coat;assert(Number.isFinite(accent)&&accent>=0&&accent<=.11+1e-12);maxAccent=Math.max(maxAccent,accent);accentCases++;\n}\nconst frag=s=>s.slice(s.indexOf('const FS='),s.indexOf('const ECONOMY_FS='));\nconst f=frag(html);\nassert.equal((f.match(/texture\\(/g)||[]).length,6);\nassert.match(f,/dot\\(crossNT,Braw\\)<0\\./);assert.match(f,/authoredRough\\*authoredRough\\+\\.35\\*variance/);assert.match(f,/col\\+=\\(base\\*sheen\\+vec3\\(coat\\)\\)\\*sh/);\nconst economy=s=>s.slice(s.indexOf('const ECONOMY_FS='),s.indexOf('const DS='));\nassert.equal(hash(economy(html)),'5980fe30524e4a47d8510336fd88b2c17a6b6488bdf5be9094a73074cc2cf4dc');\nconsole.log(JSON.stringify({preservedAssets:preserved,tangentCases:cases,mirrored,roughCases,accentCases,maxError,maxAccent,textureSamplesAdded:0,economyShaderUnchanged:true,actualShaderExecution:false}));\n",str(p)],check=True)
