@@ -1,7 +1,7 @@
 """Offline Blender 4.x glTF/GLB -> NOIR Cast asset.
 blender -b --factory-startup --python tools/import_character_blender.py -- model.glb asset.json [--groups groups.json]
-Bakes the current mesh pose, not the source skeleton/animation. Each material receives
-a base-color atlas tile; unsupported shader graphs and UV wrapping are reported.
+Bakes the current mesh pose, not the source skeleton/animation. Each material receives aligned base-color, tangent normal and packed MR atlas tiles;
+unsupported shader graphs and UV wrapping are rejected.
 """
 import argparse,base64,json,math,struct,sys,zlib
 from pathlib import Path
@@ -24,8 +24,40 @@ def srgb(rgb):
     a=np.clip(rgb,0,1)
     return np.where(a<=.0031308,12.92*a,1.055*np.power(a,1/2.4)-.055)
 
+def sample_image(image,size,color=False):
+    w,h=image.size[:]
+    if not w or not h:raise ValueError(f'Image unavailable: {image.name}')
+    if w*h>16777216:raise ValueError('Texture exceeds 4096x4096 pixel budget; downscale first')
+    pix=np.empty(w*h*4,dtype=np.float32);image.pixels.foreach_get(pix);pix=pix.reshape(h,w,4)
+    ix=np.rint(np.linspace(0,w-1,size)).astype(int);iy=np.rint(np.linspace(h-1,0,size)).astype(int)
+    out=pix[iy[:,None],ix[None,:],:3]
+    if color and (image.is_float or image.colorspace_settings.name not in ('sRGB','sRGB - Texture')):out=srgb(out)
+    return out
+
+def scalar(socket,size,depth=0):
+    # glTF importer creates Separate Color and optionally Math MULTIPLY for MR factors.
+    if depth>5:raise ValueError('Material graph too deep; bake first')
+    if not socket.is_linked:return np.full((size,size),float(socket.default_value),np.float32),False
+    link=socket.links[0];src=link.from_node
+    if src.type in ('SEPARATE_COLOR','SEPRGB'):
+        inp=src.inputs[0]
+        if not inp.is_linked:raise ValueError('Unlinked material channel')
+        image=inp.links[0].from_node
+        chan={'Red':0,'Green':1,'Blue':2,'R':0,'G':1,'B':2}.get(link.from_socket.name)
+        if image.type!='TEX_IMAGE' or not image.image or chan is None:raise ValueError('Unsupported packed material channel')
+        return sample_image(image.image,size)[:,:,chan],True
+    if src.type=='MATH' and src.operation=='MULTIPLY':
+        a,ta=scalar(src.inputs[0],size,depth+1);b,tb=scalar(src.inputs[1],size,depth+1)
+        return a*b,ta or tb
+    if src.type=='TEX_IMAGE' and src.image:
+        # Blender RGB-to-value conversion; glTF packed MR normally uses separate channels.
+        return sample_image(src.image,size)@np.array([.2126,.7152,.0722],np.float32),True
+    raise ValueError('Unsupported roughness/metallic graph; bake to direct image channels first')
+
 def material_tile(mat,size,warnings):
-    rgb=np.array([.65,.65,.65],dtype=np.float32);image=None
+    rgb=np.array([.65,.65,.65],dtype=np.float32);image=None;node=None
+    rough=np.full((size,size),.72,np.float32);metal=np.zeros((size,size),np.float32)
+    normal=np.broadcast_to(np.array([.5,.5,1.],np.float32),(size,size,3)).copy();mapped=False
     if mat:
         rgb=np.array(mat.diffuse_color[:3],dtype=np.float32)
         if mat.use_nodes:
@@ -37,18 +69,22 @@ def material_tile(mat,size,warnings):
                     if src.type=='TEX_IMAGE' and src.image:image=src.image
                     else:raise ValueError(f'{mat.name}: unsupported base-color node graph; bake to image first')
                 if node.inputs['Alpha'].is_linked or node.inputs['Alpha'].default_value<.999:warnings.add(f'{mat.name}: alpha not preserved')
-                if node.inputs['Normal'].is_linked or node.inputs['Roughness'].is_linked or node.inputs['Metallic'].is_linked:warnings.add(f'{mat.name}: normal/roughness/metallicity maps not exported')
-    if image:
-        w,h=image.size[:]
-        if not w or not h:raise ValueError(f'Image unavailable: {image.name}')
-        if w*h>16777216:raise ValueError('Texture exceeds 4096x4096 pixel budget; downscale first')
-        pix=np.empty(w*h*4,dtype=np.float32);image.pixels.foreach_get(pix);pix=pix.reshape(h,w,4)
-        # Blender's byte image pixels are in stored color space; float/non-color images are handled explicitly.
-        ix=np.rint(np.linspace(0,w-1,size)).astype(int);iy=np.rint(np.linspace(h-1,0,size)).astype(int)
-        out=pix[iy[:,None],ix[None,:],:3]
-        if image.is_float or image.colorspace_settings.name not in ('sRGB','sRGB - Texture'):out=srgb(out)
-        return np.rint(np.clip(out,0,1)*255).astype(np.uint8),True
-    return np.broadcast_to(np.rint(srgb(rgb)*255).astype(np.uint8),(size,size,3)).copy(),False
+                rough,tr=scalar(node.inputs['Roughness'],size);metal,tm=scalar(node.inputs['Metallic'],size);mapped=tr or tm
+                ns=node.inputs['Normal']
+                if ns.is_linked:
+                    nm=ns.links[0].from_node
+                    if nm.type!='NORMAL_MAP' or nm.space!='TANGENT' or not nm.inputs['Color'].is_linked or nm.inputs['Strength'].is_linked:raise ValueError(f'{mat.name}: unsupported normal graph')
+                    tex=nm.inputs['Color'].links[0].from_node
+                    if tex.type!='TEX_IMAGE' or not tex.image:raise ValueError(f'{mat.name}: normal map must use an image')
+                    raw=sample_image(tex.image,size)*2-1
+                    raw[:,:,:2]*=float(nm.inputs['Strength'].default_value)
+                    length=np.linalg.norm(raw,axis=2,keepdims=True)
+                    normal=np.where(length>1e-8,raw/np.maximum(length,1e-8),np.array([0,0,1],np.float32))*.5+.5;mapped=True
+    def asbyte(x):return np.rint(np.clip(x,0,1)*255).astype(np.uint8)
+    if image:color=asbyte(sample_image(image,size,True))
+    else:color=np.broadcast_to(asbyte(srgb(rgb)),(size,size,3)).copy()
+    mr=np.stack([np.ones_like(rough),rough,metal],axis=2)
+    return color,asbyte(normal),asbyte(mr),bool(image) or mapped,float(np.clip(rough,0,1).mean()),float(np.clip(metal,0,1).mean())
 
 def xyz(v):return np.array([v.x,v.z,-v.y],dtype=np.float64)
 
@@ -91,10 +127,10 @@ def main():
     allpos=np.concatenate([r[1][:,:3] for r in records]);lo=allpos.min(0);hi=allpos.max(0);height=hi[1]-lo[1];center=(lo+hi)/2
     if not np.isfinite(allpos).all() or height<=1e-8:raise ValueError('Invalid or zero-height model')
     grid=math.ceil(math.sqrt(len(materials)));tile=min(a.tile,2048//grid-4);stride=tile+4;size=grid*stride
-    atlas=np.zeros((size,size,3),dtype=np.uint8);textured=[]
+    atlas=np.zeros((size,size,3),dtype=np.uint8);normalAtlas=atlas.copy();normalAtlas[:]=[128,128,255];mrAtlas=atlas.copy();mrAtlas[:]=[255,184,0];textured=[];roughMeans=[];metalMeans=[]
     for i,m in enumerate(materials):
-        tex,has=material_tile(m,tile,warnings);textured.append(has);row,col=divmod(i,grid)
-        atlas[row*stride:(row+1)*stride,col*stride:(col+1)*stride]=np.pad(tex,((2,2),(2,2),(0,0)),mode='edge')
+        tex,normal,mr,has,rough,metal=material_tile(m,tile,warnings);textured.append(has);roughMeans.append(rough);metalMeans.append(metal);row,col=divmod(i,grid)
+        for dst,src in [(atlas,tex),(normalAtlas,normal),(mrAtlas,mr)]:dst[row*stride:(row+1)*stride,col*stride:(col+1)*stride]=np.pad(src,((2,2),(2,2),(0,0)),mode='edge')
     parts=[];out=[];cursor=0
     auto={'hood':'head','head':'head','body':'body','bundle':'bundle','yuzuleaf':'propLeaf','yuzu':'prop','arml':'armL','armr':'armR','legl':'legL','legr':'legR','leaf':'leaf'}
     for name,rows,mid,pivot,has_uv in records:
@@ -114,7 +150,8 @@ def main():
         if not np.isfinite(rows).all() or (abs(rows)>100).any():raise ValueError('Invalid normalized geometry')
         parts.append({'start':cursor,'count':len(rows),'group':group,'pivot':p.tolist()});cursor+=len(rows);out.append(rows.astype('<f4'))
     data={'vertices':base64.b64encode(np.concatenate(out).tobytes()).decode(),'parts':parts,'texture':'data:image/png;base64,'+base64.b64encode(png(atlas)).decode()}
-    if len(data['texture'])>8000000:raise ValueError('Atlas too large; use --tile 256')
+    data.update({'normalMap':'data:image/png;base64,'+base64.b64encode(png(normalAtlas)).decode(),'roughnessMap':'data:image/png;base64,'+base64.b64encode(png(mrAtlas)).decode(),'materialPacking':'gltf-mr-v1','meanRoughness':float(np.mean(roughMeans)),'meanMetallic':float(np.mean(metalMeans))})
+    if any(len(data[k])>8000000 for k in ('texture','normalMap','roughnessMap')):raise ValueError('Atlas too large; use --tile 256')
     a.output.write_text(json.dumps(data,separators=(',',':'),allow_nan=False),encoding='utf-8')
     print('NOIR_IMPORT '+json.dumps({'vertices':cursor,'triangles':cursor//3,'parts':len(parts),'materials':len(materials),'atlas':[size,size],'normalizedHeight':1,'warnings':sorted(warnings),'output':str(a.output)},ensure_ascii=False))
 
