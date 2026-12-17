@@ -386,3 +386,47 @@ sub('vec3 Fp=vec3(-4.9,-.55,-4.12)-vP;col+=light(base,N,V,normalize(Fp),vec3(4.5
 p.write_bytes(s.encode());print('PBR arithmetic candidate',hashlib.sha256(p.read_bytes()).hexdigest())
 
 subprocess.run(["node","-e","const fs=require('node:fs'),assert=require('node:assert/strict');\nconst html=fs.readFileSync(process.argv[1],'utf8');\nconst a=html.indexOf('const FS='),b=html.indexOf('const ECONOMY_FS=',a),shader=html.slice(a,b);\nassert.match(shader,/float nh2=nh\\*nh,den=\\(1\\.-nh2\\)\\+nh2\\*a2/);\nassert.match(shader,/if\\(nl<=0\\.\\)return vec3\\(0\\.\\)/);\nassert.match(shader,/x5=x2\\*x2\\*x/);\nassert.equal((shader.match(/,f0,shape,metal\\)/g)||[]).length,4);\nconst dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0),norm=a=>{const l=Math.hypot(...a);return a.map(x=>x/l)};\nconst clamp=x=>Math.max(0,Math.min(1,x));\nfunction ref(base,N,V,L,r,metal){\n const H=norm(V.map((x,i)=>x+L[i])),nl=Math.max(dot(N,L),0),nv=Math.max(dot(N,V),.001),nh=Math.max(dot(N,H),0),vh=Math.max(dot(V,H),0),a=r*r,a2=a*a,d=a2/(Math.PI*Math.pow(nh*nh*(a2-1)+1,2)),k=Math.pow(r+1,2)/8,g=nl/(nl*(1-k)+k)*nv/(nv*(1-k)+k);\n return base.map(x=>{const f=.04*(1-metal)+x*metal,F=f+(1-f)*Math.pow(1-vh,5);return ((1-F)*(1-metal)*x/Math.PI+d*g*F/Math.max(4*nl*nv,.001))*nl;});\n}\nfunction candidate(base,N,V,L,r,metal){\n r=Math.max(.045,Math.min(1,r));metal=clamp(metal);\n const nl=Math.max(dot(N,L),0);if(nl<=0)return [0,0,0];\n const h=V.map((x,i)=>x+L[i]),H=h.map(x=>x/Math.sqrt(Math.max(dot(h,h),1e-12))),nv=Math.max(dot(N,V),.001),nh=clamp(dot(N,H)),vh=clamp(dot(V,H)),r2=r*r,a2=r2*r2,k=(r+1)*(r+1)*.125,nh2=nh*nh,den=(1-nh2)+nh2*a2,d=a2/(Math.PI*den*den),g=nl/(nl*(1-k)+k)*nv/(nv*(1-k)+k),x=1-vh,x2=x*x,x5=x2*x2*x;\n return base.map(c=>{const f=.04*(1-metal)+c*metal,F=f+(1-f)*x5;return ((1-F)*(1-metal)*c/Math.PI+d*g*F/Math.max(4*nl*nv,.001))*nl;});\n}\nlet seed=39211;const rand=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296};const vec=()=>norm([rand()-.5,rand()-.5,rand()-.5]);\nlet max=0,backfaces=0;\nfor(let i=0;i<50000;i++){\n const base=[rand(),rand(),rand()],N=vec(),V=vec(),L=vec(),r=.045+rand()*.955,m=rand();\n const x=ref(base,N,V,L,r,m),y=candidate(base,N,V,L,r,m);\n for(let j=0;j<3;j++){const e=Math.abs(x[j]-y[j]);assert(Number.isFinite(y[j])&&e<=1e-8*Math.max(1,Math.abs(x[j])));max=Math.max(max,e);}\n if(dot(N,L)<0){backfaces++;assert.deepEqual(y,[0,0,0]);}\n}\nfor(const rough of [0,.0001,.045,1])for(const L of [[0,1,0],[0,-1,0],[1,0,0]])for(const V of [[0,1,0],[0,-1,0],[1,0,0]])assert(candidate([1,1,1],[0,1,0],V,L,rough,1).every(x=>Number.isFinite(x)&&x>=0));\nconsole.log(JSON.stringify({randomCases:50000,backfaces,degenerateCases:36,maxAbsoluteError:max,actualShaderExecution:false}));\n",str(p)],check=True)
+
+"""Single closed GPU card mesh: front artwork, back artwork, paper core."""
+from pathlib import Path
+import hashlib,sys
+p=Path(sys.argv[1]);raw=p.read_bytes()
+assert hashlib.sha256(raw).hexdigest()=='bf504e45f6ee42af4bae80f12feedea3beab770cbe0573e0cdb28ecf5491241f'
+s=raw.decode()
+def sub(a,b):
+ global s
+ assert s.count(a)==1,(a[:100],s.count(a))
+ s=s.replace(a,b)
+sub('out vec4 vShadow;void main(){mat4 M=', 'out vec4 vShadow;out float vCardSide;void main(){vCardSide=aN[1];mat4 M=')
+sub('uniform sampler2D uMap,uDepth,uNormalMap,uRoughMap;', 'uniform sampler2D uMap,uDepth,uNormalMap,uRoughMap,uCardBack;in float vCardSide;uniform float uCardOn;')
+sub('uniform sampler2D uMap;\nout vec4 frag;', 'uniform sampler2D uMap,uCardBack;in float vCardSide;uniform float uCardOn;\nout vec4 frag;')
+# Each face is already split into vertices with identical local face normals;
+# world rotation and vertex bending therefore cannot swap the artwork.
+fn="""if(uCardOn>.5){if(vCardSide>.5)base*=pow(texture(uMap,vUV).rgb,vec3(2.2));else if(vCardSide<-.5)base*=pow(texture(uCardBack,vUV).rgb,vec3(2.2));else base=vec3(.82,.73,.57);}else if(uTex>.5)base*=pow(texture(uMap,vUV).rgb,vec3(2.2));"""
+a='if(uTex>.5)base*=pow(texture(uMap,vUV).rgb,vec3(2.2));'
+assert s.count(a)==2
+s=s.replace(a,fn)
+sub('rough=clamp(rough,.045,1.);float metal=', 'if(uCardOn>.5)rough=vCardSide>.5?.43:vCardSide<-.5?.49:.78;rough=clamp(rough,.045,1.);float metal=')
+sub('float gloss=pow(max(dot(N,H),0.),mix(40.,6.,uRough));','float rough=uCardOn>.5?(vCardSide>.5?.43:vCardSide<-.5?.49:.78):uRough;float gloss=pow(max(dot(N,H),0.),mix(40.,6.,rough));')
+sub("this.uni(p,'uMap','uniform1i',0);","this.uni(p,'uMap','uniform1i',0);this.uni(p,'uCardBack','uniform1i',4);")
+sub("if(!depth){let m=o.mat;this.uni(p,'uColor'", "if(!depth){let m=o.mat;this.uni(p,'uCardOn','uniform1f',o.cardBack?1:0);if(o.cardBack)bindTexture(4,o.cardBack);this.uni(p,'uColor'")
+# CPU renderer retains its current three-surface draw path.
+old="""function cardObj(){let body=add('card',[0,0,0],[.54,.018,.80],paper),top=add('card',[0,0,0],[.535,.001,.795],faceMat(-1)),bottom=add('card',[0,0,0],[.535,.001,.795],faceMat(-1));return {body,top,bottom};}"""
+new="""function cardObj(){
+ const body=add('card',[0,0,0],[.54,.018,.80],paper);
+ if(e.gl){body.cardBack=faceMat(-1).tex;body.mat=faceMat(-1);return {body,parts:[body]};}
+ const top=add('card',[0,0,0],[.535,.001,.795],faceMat(-1)),bottom=add('card',[0,0,0],[.535,.001,.795],faceMat(-1));
+ top.faceSide=1;bottom.faceSide=-1;return {body,top,bottom,parts:[body,top,bottom]};
+}"""
+sub(old,new)
+sub('for(let m of [o.body,o.top,o.bottom])m.group=i;o.top.faceSide=1;o.bottom.faceSide=-1;', 'for(let m of o.parts)m.group=i;')
+sub('for(let m of [o.body,o.top,o.bottom]){m.hidden=false;', 'for(let m of o.parts){m.hidden=false;')
+sub('o.top.p[1]+=.010*Math.cos(rx);', 'if(o.body.cardBack){o.body.mat=faceMat(face);return;}o.top.p[1]+=.010*Math.cos(rx);')
+old='[pool[n].body,pool[n].top,pool[n].bottom]'
+assert s.count(old)==2,s.count(old)
+s=s.replace(old,'pool[n].parts')
+sub('getRigBufferStats:()=>', 'getCardMeshStats:()=>({pool:pool.length,meshObjects:pool.reduce((sum,o)=>sum+o.parts.length,0),gpuSingleMesh:!!e.gl}),getRigBufferStats:()=>')
+sub('rigGpuFigures:figures.filter(o=>!!o.rigPalette).length,','cardMeshObjects:pool.reduce((sum,o)=>sum+o.parts.length,0),rigGpuFigures:figures.filter(o=>!!o.rigPalette).length,')
+p.write_bytes(s.encode());print('single mesh card candidate',hashlib.sha256(p.read_bytes()).hexdigest())
+
+subprocess.run(["node","-e",'const fs=require(\'node:fs\'),assert=require(\'node:assert/strict\');\nconst html=fs.readFileSync(process.argv[1],\'utf8\');\nconst a=html.indexOf(\'function cardObj(){\'),b=html.indexOf("const saveKey=",a);\nassert(a>=0&&b>a);\nconst app=html.slice(a,b);\nconst faceMaterials=Array.from({length:54},(_,i)=>({tex:{id:i-1},color:[1,1,1]}));\nconst spawn=gl=>{\n const items=[],e={gl},paper={color:[.92,.83,.64]};\n const add=(mesh,p,s,mat)=>{const o={mesh,p,s,mat};items.push(o);return o;};\n const {pool,place}=new Function(\'e\',\'add\',\'paper\',\'faceMat\',app+\';return {pool,place}\')(e,add,paper,c=>faceMaterials[c+1]);\n return {items,pool,place,paper};\n};\nlet checks=0;\nfor(const flag of [true,false]){\n const {items,pool,place,paper}=spawn(flag);\n assert.equal(pool.length,54);assert.equal(items.length,54*(flag?1:3));\n for(let i=0;i<54;i++){\n  const card=pool[i];\n  for(const face of [-1,0,12,26,51,52]){\n   const p=[i*.01,.2,-.5],ry=face*.05,rx=face*.08,bend=.05;\n   place(card,p,ry,face,rx,bend);\n   assert.equal(card.face,face);assert.deepEqual(card.body.p,p);\n   assert(card.parts.every(o=>!o.hidden&&o.ry===ry&&o.rx===rx&&o.bend===bend&&o.group===i));\n   if(flag){assert.equal(card.body.mat.tex.id,face);assert.equal(card.body.cardBack.id,-1);}\n   else{assert.equal(card.body.mat,paper);assert.equal(card.top.mat.tex.id,face);assert.equal(card.bottom.mat.tex.id,-1);}\n   for(const o of card.parts)o.hidden=true;\n   place(card,p,ry,face,rx,bend);assert(card.parts.every(o=>!o.hidden));\n   checks++;\n  }\n }\n}\nconst v0=html.indexOf(\'const VS=\'),v1=html.indexOf(\'const FS=\',v0);const vs=new Function(html.slice(v0,v1)+\';return {VS,RIG_VS}\')();\nfor(const v of Object.values(vs))assert.match(v,/vCardSide=aN\\[1\\]/);\nconst f0=html.indexOf(\'const FS=\'),f1=html.indexOf(\'const DS=\',f0);const fsText=html.slice(f0,f1);\nassert.equal((fsText.match(/vCardSide<-\\.5\\)base\\*=pow\\(texture\\(uCardBack/g)||[]).length,2);\nassert.equal((html.match(/for\\((?:const|let) m of pool\\[n\\]\\.parts\\)m\\.hidden=true/g)||[]).length,2);\nassert.match(html,/if\\(o\\.cardBack\\)bindTexture\\(4,o\\.cardBack\\)/);\nconsole.log(JSON.stringify({poseChecks:checks,gpuPoolMeshes:54,cpuPoolMeshes:162,drawsPerVisibleCardBefore:3,drawsPerVisibleCardAfter:1,frontAndBackIdentity:\'pass\',actualGPU:false}));\n',str(p)],check=True)
