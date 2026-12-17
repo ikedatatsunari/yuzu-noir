@@ -664,3 +664,76 @@ sub("getCardPreview:()=>", "getFoleyStats:()=>({...foleyStats,active:foleyVoices
 p.write_bytes(s.encode());print('card foley candidate',hashlib.sha256(p.read_bytes()).hexdigest())
 
 subprocess.run(["node","-e","const fs=require('node:fs'),assert=require('node:assert/strict');\nconst html=fs.readFileSync(process.argv[1],'utf8');\nconst a=html.indexOf('/* Original procedural card Foley'),b=html.indexOf('let audio,musicBus,musicTimer,foleyBus',a);\nconst api=new Function(html.slice(a,b)+';return NoirFoley')();\nlet samples=0,peak=0,clips=0,rendered=0;\nfor(const kind of Object.keys(api.durations))for(const rate of [22050,44100,48000,96000])for(let v=0;v<4;v++){\n const pcm=api.render(kind,rate,v),again=api.render(kind,rate,v),other=api.render(kind,rate,(v+1)%4);\n assert.deepEqual(pcm,again);assert.notDeepEqual(pcm,other);\n assert(pcm[0]===0);assert(pcm.at(-1)===0);\n let energy=0;for(const x of pcm){assert(Number.isFinite(x));peak=Math.max(Math.abs(x),peak);clips+=Math.abs(x)>=1;energy+=x*x;samples++;}\n assert(Math.sqrt(energy/pcm.length)>.005);rendered++;\n}\nassert.equal(clips,0);\nlet sequences=0;\nfor(const paired of [false,true])for(const duration of [240,580,950,1377.5])for(const hz of [30,60,120]){\n const f={paired,duration,from:[-2,0,0],receive:[2,0,0],to:[0,0,0]},kinds=[];\n for(let i=0;i<=Math.ceil(duration*hz/1000);i++)for(const q of api.flightCues(f,Math.min(1,i*1000/hz/duration)))kinds.push(q.kind);\n assert.deepEqual(kinds,paired?['draw','slide','land','pair']:['draw','slide','land']);sequences++;\n assert.deepEqual(api.flightCues(f,1),[]);\n}\nconst missed={paired:true,duration:950};assert.deepEqual(api.flightCues(missed,.85),[]);assert.deepEqual(api.flightCues(missed,1).map(c=>c.kind),['pair']);\nassert(api.spatial([-2,0,0]).pan<0);assert(api.spatial([2,0,0]).pan>0);assert(api.spatial([0,0,1.6]).gain>api.spatial([0,0,-1.6]).gain);\nassert.match(html,/if\\(!settings.sound\\|\\|document.hidden\\|\\|!audio\\|\\|audio.state!=='running'\\)return/);\nassert.match(html,/foleyVoices.size>=8/);\nassert.match(html,/else stopFoley\\(\\);persist\\(\\)/);\nassert.match(html,/for\\(const cue of NoirFoley.flightCues\\(flight,t\\)\\)sound\\(cue.kind,cue.p\\)/);\nconsole.log(JSON.stringify({rendered,samples,peak,clips,sequences,lateCueSuppression:true,stereoPan:true,voiceLimit:8}));\n// Execute the real sound() implementation against a minimal Web Audio contract.\nconst x=html.indexOf(\"function sound(kind='draw'\"),y=html.indexOf('let quoteTimer=null;',x);\nconst harness=new Function('NoirFoley',`\n const settings={sound:true},document={hidden:false,addEventListener(){}};\n const sources=[],soundBuffers=new Map(),foleyVoices=new Set(),foleyStats={played:0,peakVoices:0,skipped:0};\n let foleyBus,foleyVariant=0;\n const node=()=>({connect(n){return n;},disconnect(){}});\n const audio={state:'running',sampleRate:44100,destination:node(),createGain:()=>({...node(),gain:{value:1}}),\n createStereoPanner:()=>({...node(),pan:{value:0}}),\n createBuffer:(c,n)=>{const pcm=new Float32Array(n);return {getChannelData:()=>pcm};},\n createBufferSource:()=>{const s={...node(),start(){sources.push(this)},stop(){this.onended()}};return s;}};\n `+html.slice(x,y)+`;return {sound,stopFoley,settings,document,audio,foleyVoices,foleyStats,soundBuffers,sources};`)(api);\nfor(let i=0;i<10;i++)harness.sound('draw');\nassert.equal(harness.foleyVoices.size,8);assert.equal(harness.foleyStats.skipped,2);\nassert.equal(harness.soundBuffers.size,4);\nharness.stopFoley();assert.equal(harness.foleyVoices.size,0);\nharness.settings.sound=false;harness.sound();assert.equal(harness.foleyStats.played,8);\nharness.settings.sound=true;harness.document.hidden=true;harness.sound();assert.equal(harness.foleyStats.played,8);\nharness.document.hidden=false;harness.audio.state='suspended';harness.sound();assert.equal(harness.foleyStats.played,8);\nharness.audio.state='running';harness.sound('land');assert.equal(harness.foleyStats.played,9);harness.sources.at(-1).onended();assert.equal(harness.foleyVoices.size,0);\ndelete harness.audio.createStereoPanner;harness.sound('land');assert.equal(harness.foleyStats.played,10);harness.stopFoley();\nconsole.log(JSON.stringify({webAudioMock:true,voiceLimit:8,skipped:2,muted:true,hidden:true,suspended:true,cleanup:true,monoFallback:true}));\n",str(p)],check=True)
+
+"""Public spatial attention, personality-specific gaze easing and bounded rig layers."""
+from pathlib import Path
+import hashlib,sys
+p=Path(sys.argv[1]);raw=p.read_bytes()
+assert hashlib.sha256(raw).hexdigest()=='fe0c9ce60d6012fe26e84b8f2b7370fdd4c4cf99016b9d0cbefdaa574adbae9e'
+s=raw.decode()
+def sub(a,b):
+ global s
+ assert s.count(a)==1,(a[:100],s.count(a))
+ s=s.replace(a,b)
+helper="""// Public spatial attention. Only positions, time and character identity are inputs.
+const attentionProfiles={thief:[175,.28,.12],yuzuko:[115,.24,.15],tomao:[210,.32,.10],standard:[160,.27,.12]};
+function attentionGoal(origin,rotation,point,profile='standard'){
+ const [,limit,pitchLimit]=attentionProfiles[profile]||attentionProfiles.standard;
+ if(!point)return {yaw:0,pitch:0};
+ const dx=point[0]-origin[0],dz=point[2]-origin[2],distance=Math.hypot(dx,dz);
+ if(distance<.18)return {yaw:0,pitch:0};
+ return {yaw:clamp(lookYaw(origin,rotation,point),-limit,limit),
+  pitch:clamp(Math.atan2(origin[1]-point[1],distance)*.36,-pitchLimit,pitchLimit)};
+}
+function attentionTracker(profile='standard'){
+ const [tau]=attentionProfiles[profile]||attentionProfiles.standard;
+ let last=null,yaw=0,pitch=0;
+ return {
+  step(goal,now){const dt=last===null?0:Math.max(0,Math.min(100,now-last));last=now;
+   const a=1-Math.exp(-dt/tau);yaw+=(goal.yaw-yaw)*a;pitch+=(goal.pitch-pitch)*a;
+   if(Math.abs(yaw-goal.yaw)<.0001)yaw=goal.yaw;
+   if(Math.abs(pitch-goal.pitch)<.0001)pitch=goal.pitch;
+   return {yaw,pitch};
+  },
+  reset(){last=null;yaw=0;pitch=0;}
+ };
+}
+"""
+sub('function motion(data,base,t,mode=',helper+'function motion(data,base,t,mode=')
+# Preserve legacy contexts exactly; gaze replaces only head steering (arms still use target yaw).
+sub('yaw=clamp(context.yaw,-.42,.42)*strength,c=Math.cos(yaw)', 'yaw=(context.gaze?0:clamp(context.yaw,-.42,.42)*strength),c=Math.cos(yaw)')
+sub(" for(const part of data.parts){\n  let rx=0,rz=0;const g=part.group;", """ if(context?.gaze&&(idling||mode==='draw'||mode==='react')){
+  // Layer on top of the existing expression / public tell, keeping original facial artwork.
+  const gy=clamp(context.gaze.yaw,-.32,.32),gp=clamp(context.gaze.pitch,-.15,.15),c=Math.cos(gy),s=Math.sin(gy);
+  hm=multiply([c,0,s,0,1,0,-s,0,c],multiply(matrix(gp,0),hm));
+ }
+ for(const part of data.parts){
+  let rx=0,rz=0;const g=part.group;""")
+sub('cardFlightPose,lookYaw,handTransition','cardFlightPose,lookYaw,attentionGoal,attentionTracker,handTransition')
+sub('o.profile=key;o.base=verts;', 'o.profile=key;o.attention=NoirRig.attentionTracker(key);o.base=verts;')
+sub('function updateFigures(t){for(let i=0;',"""function publicAttentionPoint(i){
+ if(!active||state.loser!==null)return null;
+ if(deal)return [0,.3,0];
+ // Only public seating / turn information, never a hand or card identity.
+ const turn=state.turn,q=turn===i+1?R.next(state,turn):turn;
+ return q===0?[0,1.28,2.9]:q===1?[-.12,1.3,-3.07]:q===2?[-3.36,1.3,-.72]:q===3?[3.36,1.3,-.72]:[0,.3,0];
+}
+function updateFigures(t){
+ const flightPoint=e.gl&&flight?NoirRig.cardFlightPose(flight,Math.max(0,Math.min(1,(t-flight.start)/flight.duration))).drawn.p:null;
+ for(let i=0;""")
+# Insert after all existing contexts but before the cache key. CPU gets fixed table gaze
+# while cards are moving; keep its pose variants bounded with distinct cache keys.
+sub("context={loopPhase:phase};}if(!e.gl){const key=mode+':'+time", """context={loopPhase:phase};}
+ if(mode==='idle'||mode==='draw'||mode==='react'){
+  const point=flightPoint||(flight?[0,.3,0]:publicAttentionPoint(i));
+  const origin=[o.p[0],o.p[1]+o.s[1]*.43,o.p[2]],goal=NoirRig.attentionGoal(origin,o.ry,point,o.profile);
+  o.gaze=o.attention.step(goal,t);
+  const gaze=e.gl?o.gaze:{yaw:Math.round(goal.yaw/.15)*.15,pitch:Math.round(goal.pitch/.10)*.10};
+  o.appliedGaze=gaze;context={...context,gaze}; 
+ }else{o.attention.reset();o.appliedGaze=o.gaze={yaw:0,pitch:0};}
+ if(!e.gl){const key=mode+':'+time""")
+sub("+(context?.tellKey!==undefined?':tell:'+context.tellKey:'');if(o.poseKey===key)", "+(context?.tellKey!==undefined?':tell:'+context.tellKey:'')+(context?.gaze?':gaze:'+context.gaze.yaw+':'+context.gaze.pitch:'');if(o.poseKey===key)")
+sub('getFoleyStats:()=>','getAttentionStats:()=>figures.map(o=>({name:o.profile,...o.appliedGaze})),getFoleyStats:()=>')
+p.write_bytes(s.encode());print('public attention candidate',hashlib.sha256(p.read_bytes()).hexdigest())
+
+subprocess.run(["node","-e","const fs=require('node:fs'),assert=require('node:assert/strict');\nconst html=fs.readFileSync(process.argv[1],'utf8');\nconst a=html.indexOf('/* Pure articulated part animation.'),b=html.indexOf('/* Screen-space card selection',a);\nconst rig=new Function('module',html.slice(a,b)+';return module.exports')({exports:{}});\nconst s=html.indexOf('globalThis.NoirCharacters=')+'globalThis.NoirCharacters='.length,z=html.indexOf('</script>',s);\nconst models=new Function('return '+html.slice(s,z).trim().replace(/;\\s*$/,''))();\nlet poses=0,steps=0,maxError=0,maxStep=0,components=0;\nfor(const [name,data] of Object.entries(models)){\n const left=rig.attentionGoal([0,1,0],0,[-3,.2,2],name),right=rig.attentionGoal([0,1,0],0,[3,.2,2],name);\n assert(left.yaw<0&&right.yaw>0&&left.pitch>0);\n assert.equal(rig.attentionGoal([0,1,0],Math.PI,[0,1,-3],name).yaw<1e-12,true);\n assert.deepEqual(rig.attentionGoal([0,1,0],0,null,name),{yaw:0,pitch:0});\n for(const hz of [30,60,120]){\n  const tracker=rig.attentionTracker(name);let old=tracker.step(left,0);\n  for(let i=1;i<=hz*2;i++){const g=tracker.step(i<=hz?left:right,i*1000/hz);assert(Math.abs(g.yaw)<=.32&&Math.abs(g.pitch)<=.15);const step=Math.abs(g.yaw-old.yaw);maxStep=Math.max(maxStep,step);assert(step<.17);old=g;steps++;}\n  assert(old.yaw>0);tracker.reset();assert.deepEqual(tracker.step(right,0),{yaw:0,pitch:0});\n }\n const get=hz=>{const t=rig.attentionTracker(name);let g=t.step(right,0);for(let i=1;i<=hz*.5;i++)g=t.step(right,i*1000/hz);return g;};\n assert(Math.abs(get(60).yaw-get(120).yaw)<1e-12);\n const base=rig.decode(data),palette=new Float32Array(data.parts.length*16);\n for(const mode of ['idle','draw','react'])for(const gaze of [left,right,{yaw:0,pitch:0}]){\n  const ctx=mode==='idle'?{loopPhase:.43}:mode==='react'?{loopPhase:.43,tell:rig.tellMotion(name,1,.5)}:{yaw:.3,gesture:.7};\n  const expected=rig.motion(data,base,.5,mode,name,{...ctx,gaze});\n  rig.motion(data,base,.5,mode,name,{...ctx,gaze},null,palette);\n  const baseline=rig.motion(data,base,.5,mode,name,ctx),different=expected.some((x,i)=>x!==baseline[i]);\n  if(gaze.yaw!==0)assert(different);\n  data.parts.forEach((part,j)=>{const m=palette.subarray(j*16,j*16+16);\n   for(let k=part.start*8;k<(part.start+part.count)*8;k+=8)for(let c=0;c<3;c++){\n    const v=m[c]*base[k]+m[c+4]*base[k+1]+m[c+8]*base[k+2]+m[c+12];\n    const e=Math.abs(v-expected[k+c]);assert(e<1e-6);maxError=Math.max(maxError,e);components++;\n    if(!['head','leaf'].includes(part.group))assert.equal(expected[k+c],baseline[k+c]);\n   }\n  });poses++;\n }\n}\nconst x=html.indexOf('function publicAttentionPoint'),y=html.indexOf('function updateFigures',x);\nassert(!/\\.hands|\\.card\\b|\\.seed|publicTells/.test(html.slice(x,y)));\nassert.match(html,/context\\?\\.gaze\\?':gaze:'/);\nassert.match(html,/NoirRig.cardFlightPose\\(flight,Math.max.*?\\.drawn\\.p/);\nconsole.log(JSON.stringify({models:3,poses,steps,components,maxError,maxStep,refreshRateIndependent:true,nonHeadGeometryUnchanged:true,publicPositionsOnly:true}));\n",str(p)],check=True)
