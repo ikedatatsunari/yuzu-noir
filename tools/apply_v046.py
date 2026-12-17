@@ -1327,3 +1327,95 @@ sub("if(own(a,'surfaceProfiles'))check(","if(own(a,'materialPacking'))check(a.ma
 p.write_bytes(s.encode());print('imported PBR candidate',hashlib.sha256(p.read_bytes()).hexdigest())
 
 subprocess.run(["node","-e","const fs=require('node:fs'),assert=require('node:assert/strict'),crypto=require('node:crypto');\nconst html=fs.readFileSync(process.argv[1],'utf8'),shader=html.match(/const FS=`([\\s\\S]*?)`;/)[1],low=html.match(/const ECONOMY_FS=`([\\s\\S]*?)`;/)[1];\nassert.equal(crypto.createHash('sha256').update(low).digest('hex'),'c44eb83c22b066b0ab43a6ccd375e0a4dc613d8a149afb9df6a5ffca077a2d8e');\nfor(const token of ['vec2 mr=texture(uRoughMap,vUV).gb','if(uImportedPBR>.5)materialMetal=mr.y','clamp(mr.x,.22,.96)','mappedCharacter&&uImportedPBR<.5','float metal=clamp(materialMetal,0.,1.)'])assert(shader.includes(token),token);\nassert.equal((shader.match(/texture\\(uRoughMap/g)||[]).length,1);\nconst a=html.indexOf('/* NOIR Cast Pack v1.'),b=html.indexOf(\"(function(){'use strict';\\nconst R=NoirRules\",a);\nconst api=new Function('module',html.slice(a,b)+';return module.exports')({exports:{}});\nconst image='data:image/png;base64,AAAA',asset={vertices:Buffer.from(new Float32Array(24).buffer).toString('base64'),parts:[{start:0,count:3,group:'static',pivot:[0,0,0]}],texture:image,normalMap:image,roughnessMap:image,materialPacking:'gltf-mr-v1',meanRoughness:.4,meanMetallic:.8};\nconst pack={schema:1,assets:{m:asset},roster:[0,1,2].map(i=>({id:'id'+i,name:'T'+i,model:'m'}))};\nconst cast=api.compile(pack,{});assert.equal(cast.roster[0].asset.meanMetallic,.8);\nfor(const f of [a=>delete a.normalMap,a=>delete a.roughnessMap,a=>a.meanMetallic=2,a=>a.meanRoughness=-1,a=>a.materialPacking='bad',a=>delete a.materialPacking]){const p=structuredClone(pack);f(p.assets.m);assert.throws(()=>api.compile(p,{}));}\nconsole.log(JSON.stringify({legacyEconomyUnchanged:true,roughnessTextureSamples:1,isolatedPBRPacking:true,invalidMaterialCasesRejected:6,realShaderExecution:false}));\n",str(p)],check=True)
+
+"""Imported multi-weight skeleton playback; CPU skinning with WebGL upload."""
+from pathlib import Path
+import hashlib,sys
+p=Path(sys.argv[1]);raw=p.read_bytes()
+assert hashlib.sha256(raw).hexdigest()=='cfbfd04fa13f1cbc7c32046e8dea049d2199e946d002fa86c426f80a366a02c2'
+s=raw.decode()
+def sub(a,b):
+ global s
+ assert s.count(a)==1,(a[:100],s.count(a));s=s.replace(a,b)
+module=r"""/* NOIR Imported Skin v1: four-weight skeletal clips, independent of legacy parts. */
+(function(root){'use strict';
+ const modes=['idle','draw','react','win','loss'],clamp=(x,a=0,b=1)=>Math.max(a,Math.min(b,x));
+ const bytes=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+ function check(ok,why){if(!ok)throw Error('Skin: '+why);}
+ function validate(r,vertices){
+  check(r&&r.schema===1&&Array.isArray(r.joints)&&r.joints.length>=2&&r.joints.length<=64&&r.joints[0]==='identity'&&new Set(r.joints).size===r.joints.length&&r.joints.every(x=>typeof x==='string'&&x.length>0&&x.length<=128),'joints');
+  check(Number.isInteger(vertices)&&vertices>0&&vertices<=50000&&typeof r.weights==='string'&&r.weights.length<=540000,'weight budget');
+  const w=bytes(r.weights);check(w.length===vertices*8,'weights length');
+  for(let i=0;i<w.length;i+=8){let total=0;for(let j=0;j<4;j++){check(w[i+j]<r.joints.length,'joint index');total+=w[i+j+4];}check(total===255,'weight sum');}
+  check(r.clips&&Object.getPrototypeOf(r.clips)===Object.prototype&&Object.keys(r.clips).length>0&&Object.keys(r.clips).every(k=>modes.includes(k)),'clips');
+  const clips={};let total=0;
+  for(const [name,c] of Object.entries(r.clips)){
+   check(c&&Number.isFinite(c.duration)&&c.duration>0&&c.duration<=60&&Number.isInteger(c.frames)&&c.frames>=2&&c.frames<=601&&typeof c.matrices==='string','clip header');
+   total+=c.matrices.length;check(total<=12000000,'clip budget');
+   const raw=bytes(c.matrices);check(raw.byteLength===c.frames*r.joints.length*64,'clip length');
+   const m=new Float32Array(raw.buffer);for(let i=0;i<m.length;i+=16){
+    for(let j=0;j<16;j++)check(Number.isFinite(m[i+j])&&Math.abs(m[i+j])<=100,'matrix value');
+    check(Math.abs(m[i+3])+Math.abs(m[i+7])+Math.abs(m[i+11])+Math.abs(m[i+15]-1)<1e-5,'affine matrix');
+    if(i%(r.joints.length*16)===0)for(let j=0;j<16;j++)check(Math.abs(m[i+j]-(j%5===0?1:0))<1e-5,'identity joint');
+   }
+   clips[name]={duration:c.duration,frames:c.frames,m};
+  }
+  return {w,clips,count:r.joints.length};
+ }
+ function create(r,base){
+  const d=validate(r,base.length/8),stride=d.count*16,palette=new Float32Array(stride),previous=new Float32Array(stride),normal=new Float32Array(d.count*9);let active=null,start=0,changedAt=0,initialized=false;
+  function sample(mode,now,phase){
+   const key=d.clips[mode]?mode:d.clips.idle?'idle':null,clip=key?d.clips[key]:null;
+   if(key!==active||!initialized){previous.set(palette);active=key;start=now;changedAt=now;}
+   if(!clip){for(let i=0;i<stride;i++)palette[i]=i%16%5===0?1:0;}
+   else{
+    const t=key==='idle'?((Math.max(0,now-start)/1000)%clip.duration)/clip.duration:phase!=null?clamp(phase):clamp((now-start)/1000/clip.duration);
+    const f=t*(clip.frames-1),i=Math.floor(f),j=Math.min(clip.frames-1,i+1),q=f-i;
+    for(let k=0;k<stride;k++)palette[k]=clip.m[i*stride+k]+(clip.m[j*stride+k]-clip.m[i*stride+k])*q;
+   }
+   if(initialized){let f=clamp((now-changedAt)/150);f=f*f*(3-2*f);if(f<1)for(let i=0;i<stride;i++)palette[i]=previous[i]+(palette[i]-previous[i])*f;}
+   else {previous.set(palette);initialized=true;changedAt=now-150;}
+   // Inverse-transpose normal transforms, calculated once per joint.
+   for(let i=0;i<d.count;i++){
+    const k=i*16,x=palette[k],y=palette[k+1],z=palette[k+2],a=palette[k+4],b=palette[k+5],c=palette[k+6],u=palette[k+8],v=palette[k+9],w=palette[k+10];
+    const X=b*w-c*v,Y=c*u-a*w,Z=a*v-b*u,D=x*X+y*Y+z*Z,j=i*9;
+    if(Math.abs(D)>1e-8){normal.set([X/D,Y/D,Z/D,(v*z-w*y)/D,(w*x-u*z)/D,(u*y-v*x)/D,(y*c-z*b)/D,(z*a-x*c)/D,(x*b-y*a)/D],j);}
+    else normal.set([x,y,z,a,b,c,u,v,w],j);
+   }
+  }
+  function apply(mode,now,phase,target=null){
+   if(target&&(target.length!==base.length||target.buffer===base.buffer))throw Error('Skin: invalid target');
+   sample(mode,now,phase);const out=target||new Float32Array(base.length);
+   for(let i=0;i<base.length;i+=8){
+    const x=base[i],y=base[i+1],z=base[i+2],nx=base[i+3],ny=base[i+4],nz=base[i+5];let px=0,py=0,pz=0,ax=0,ay=0,az=0;
+    for(let j=0;j<4;j++){const w=d.w[i+j+4]/255;if(!w)continue;const k=d.w[i+j]*16,l=d.w[i+j]*9;
+     px+=(palette[k]*x+palette[k+4]*y+palette[k+8]*z+palette[k+12])*w;
+     py+=(palette[k+1]*x+palette[k+5]*y+palette[k+9]*z+palette[k+13])*w;
+     pz+=(palette[k+2]*x+palette[k+6]*y+palette[k+10]*z+palette[k+14])*w;
+     ax+=(normal[l]*nx+normal[l+3]*ny+normal[l+6]*nz)*w;
+     ay+=(normal[l+1]*nx+normal[l+4]*ny+normal[l+7]*nz)*w;
+     az+=(normal[l+2]*nx+normal[l+5]*ny+normal[l+8]*nz)*w;
+    }
+    const len=Math.hypot(ax,ay,az)||1;out[i]=px;out[i+1]=py;out[i+2]=pz;out[i+3]=ax/len;out[i+4]=ay/len;out[i+5]=az/len;out[i+6]=base[i+6];out[i+7]=base[i+7];
+   }
+   return out;
+  }
+  return {apply,count:d.count,clips:Object.keys(d.clips)};
+ }
+ const api={validate,create};if(typeof module!=='undefined')module.exports=api;else root.NoirSkin=api;
+})(globalThis);
+"""
+sub('/* NOIR Cast Pack v1.',module+'\n/* NOIR Cast Pack v1.')
+sub("'meanRoughness','meanMetallic'])&&image(a.texture)","'meanRoughness','meanMetallic','rig'])&&image(a.texture)")
+sub("check(cursor*32===bytes.length,'incomplete mesh coverage');","check(cursor*32===bytes.length,'incomplete mesh coverage');if(own(a,'rig'))NoirSkin.validate(a.rig,cursor);")
+sub("o.base=verts;o.skin=NoirRig.armSkin(a,verts);o.mode='idle';o.poseTime=-Infinity;if(e.gl)e.enableRig(o,a.parts);","o.base=verts;o.importedRig=a.rig?NoirSkin.create(a.rig,verts):null;o.skin=o.importedRig?null:NoirRig.armSkin(a,verts);o.mode='idle';o.poseTime=-Infinity;if(e.gl&&!o.importedRig)e.enableRig(o,a.parts);")
+sub("if(!changed&&e.gl&&mode==='loss'&&o.poseTime!==-Infinity)","if(!o.importedRig&&!changed&&e.gl&&mode==='loss'&&o.poseTime!==-Infinity)")
+sub("if(!changed&&t-o.poseTime<interval)continue;let context=null,","""if(!changed&&t-o.poseTime<(o.importedRig&&!e.gl?Math.max(66,interval):interval))continue;
+ if(o.importedRig){const phase=(actor||recipient)?clampFlightPhase((t-flight.start)/flight.duration):null;
+  if(e.gl)o.poseScratch??=new Float32Array(o.base.length);
+  e.update(o,o.importedRig.apply(mode,t,phase,e.gl?o.poseScratch:null));o.rigUploads=(o.rigUploads||0)+1;o.mode=mode;o.poseTime=t;continue;}
+ let context=null,""")
+sub("getRigBufferStats:()=>figures.map(o=>({name:o.profile,gpu:","getRigBufferStats:()=>figures.map(o=>({name:o.profile,importedJoints:o.importedRig?.count||0,importedClips:o.importedRig?.clips||[],gpu:")
+p.write_bytes(s.encode());print('imported skeleton candidate',hashlib.sha256(p.read_bytes()).hexdigest())
+
+subprocess.run(["node","-e","const fs=require('node:fs'),assert=require('node:assert/strict');\nconst html=fs.readFileSync(process.argv[1],'utf8'),a=html.indexOf('/* NOIR Imported Skin v1:'),b=html.indexOf('/* NOIR Cast Pack v1.',a);\nconst api=new Function('module',html.slice(a,b)+';return module.exports')({exports:{}});\nglobalThis.NoirSkin=api;\nconst castEnd=html.indexOf(\"(function(){'use strict';\\nconst R=NoirRules\",b),cast=new Function('module',html.slice(b,castEnd)+';return module.exports')({exports:{}});\nconst base=new Float32Array([0,0,0,0,1,0,.2,.3,1,0,0,0,1,0,.3,.4,0,1,0,0,1,0,.4,.5]);\nconst identity=[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],shift=identity.slice();shift[12]=2;\nconst rig={schema:1,joints:['identity','root'],weights:Buffer.from([0,0,0,0,255,0,0,0,1,0,0,0,128,127,0,0,1,0,0,0,255,0,0,0]).toString('base64'),clips:{idle:{frames:2,duration:1,matrices:Buffer.from(new Float32Array([...identity,...identity,...identity,...shift]).buffer).toString('base64')}}};\nconst runtime=api.create(rig,base);runtime.apply('idle',0,null);let pose=runtime.apply('idle',500,null);\nassert(Math.abs(pose[8]-(1+128/255))<1e-6);assert.equal(pose[16],1);assert.equal(pose[6],base[6]);assert(Math.abs(Math.hypot(...pose.slice(3,6))-1)<1e-6);assert.equal(base[8],1);\nconst invalid=[r=>r.joints.push('root'),r=>r.weights='AAAA',r=>r.clips.idle.frames=3,r=>r.clips.idle.duration=0,r=>r.clips.foo=r.clips.idle,r=>r.joints[0]='bad'];\nfor(const f of invalid){const bad=structuredClone(rig);f(bad);assert.throws(()=>api.validate(bad,3));}\nlet blender=null;\nif(process.argv[2]&&process.argv[3]){\n const asset=JSON.parse(fs.readFileSync(process.argv[2])),ref=JSON.parse(fs.readFileSync(process.argv[3])),base=new Float32Array(Uint8Array.from(Buffer.from(asset.vertices,'base64')).buffer),rt=api.create(asset.rig,base);let max=0,values=0;\n for(let j=0;j<5;j++){const t=j*ref.duration*250- (j===4?.001:0),out=rt.apply('idle',t,null);assert.equal(out.length/8,ref.positions[j].length);for(let i=0;i<out.length;i+=8)for(let k=0;k<3;k++){const e=Math.abs(out[i+k]-ref.positions[j][i/8][k]);max=Math.max(max,e);values++;}}\n assert(max<.006,max);blender={maxPositionError:max,componentChecks:values,joints:rt.count,clips:rt.clips};\n const p={schema:1,assets:{imported:asset},roster:[0,1,2].map(i=>({id:'id'+i,name:'T'+i,model:'imported'}))};assert.equal(cast.compile(p,{}).roster[0].asset.rig.joints.length,rt.count);\n}\nassert.match(html,/o.importedRig.apply\\(mode,t,phase/);assert.match(html,/if\\(e.gl&&!o.importedRig\\)e.enableRig/);\nconsole.log(JSON.stringify({syntheticSkin:true,invalidCasesRejected:invalid.length,blender,actualGpu:false}));\n",str(p)],check=True)
