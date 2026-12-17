@@ -533,3 +533,62 @@ const d=pose.drawn;place(pool[n++],d.p,d.rot,d.face,d.rx,d.bend);"""+s[b:]
 p.write_bytes(s.encode());print('card flight candidate',hashlib.sha256(p.read_bytes()).hexdigest())
 
 subprocess.run(["node","-e","const fs=require('node:fs'),assert=require('node:assert/strict');\nconst html=fs.readFileSync(process.argv[1],'utf8');\nconst a=html.indexOf('/* Pure articulated part animation.'),b=html.indexOf('/* Screen-space card selection',a);\nconst rig=new Function('module',html.slice(a,b)+';return module.exports')({exports:{}});\nconst distance=(a,b)=>Math.hypot(...a.map((x,i)=>x-b[i]));\nconst angle=(a,b)=>Math.abs(Math.atan2(Math.sin(a-b),Math.cos(a-b)));\nlet cases=0,joins=0,maxJump=0,maxJoin=0;\nfor(const paired of [false,true])for(let player=0;player<4;player++)for(const card of [0,17,52]){\n const f={from:[-2.4,.16,-.4],receive:[1.1,.16,1.7],to:[.11,.31,.04],rot:3.1,endRot:-2.8,pileRot:.8,mateRot:1.9,mateFrom:[.8,.16,1.6],player,card,paired,mate:34};\n const first=rig.cardFlightPose(f,0),last=rig.cardFlightPose(f,1);\n assert(distance(first.drawn.p,f.from)<1e-10);assert(distance(last.drawn.p,paired?f.to:f.receive)<1e-10);\n assert(angle(first.drawn.rot,f.rot)<1e-10);assert(angle(last.drawn.rot,paired?f.pileRot:f.endRot)<1e-10);\n assert.equal(first.drawn.rx,player===0?Math.PI:0);assert.equal(last.drawn.rx,0);assert.equal(first.drawn.bend,0);assert.equal(last.drawn.bend,0);\n if(paired){assert(distance(first.mate.p,f.mateFrom)<1e-10);assert(distance(last.mate.p,[f.to[0],f.to[1]+.023,f.to[2]])<1e-10);\n  const l=rig.cardFlightPose(f,.65-1e-6),r=rig.cardFlightPose(f,.65+1e-6);\n  const jump=Math.max(distance(l.drawn.p,r.drawn.p),angle(l.drawn.rot,r.drawn.rot),Math.abs(l.drawn.rx-r.drawn.rx),distance(l.mate.p,r.mate.p));assert(jump<1e-6);maxJoin=Math.max(maxJoin,jump);joins++;\n }\n let prev=first;\n for(let i=0;i<=1000;i++){\n  const p=rig.cardFlightPose(f,i/1000);\n  assert(p.drawn.p.every(Number.isFinite));assert(p.drawn.bend>=0&&p.drawn.bend<.1);assert(p.drawn.p[1]>=Math.min(f.from[1],f.receive[1],f.to[1])-1e-8);\n  assert.equal(p.drawn.face,player===0?card:-1);\n  if(paired)assert.equal(p.mate.face,player===0?f.mate:-1);\n  const jump=distance(p.drawn.p,prev.drawn.p);assert(jump<.03);maxJump=Math.max(maxJump,jump);prev=p;cases++;\n }\n}\nassert.match(html,/NoirRig\\.cardFlightPose\\(flight,t\\)/);\nassert.match(html,/pose\\.mate/);\nassert.match(html,/finishFlight\\(flight\\)/);\nconsole.log(JSON.stringify({trajectorySamples:cases,pairedJoins:joins,maxJoin,maxStepDistance:maxJump,concealedCPUArtwork:true}));\n",str(p)],check=True)
+
+"""Frame-rate independent selection feedback and continuous flight handoff."""
+from pathlib import Path
+import hashlib,sys
+p=Path(sys.argv[1]);raw=p.read_bytes()
+assert hashlib.sha256(raw).hexdigest()=='efe5d0d56a2c8802732762e680b8601b70f0f2a2c046e4f86bd95432886cc0af'
+s=raw.decode()
+def sub(a,b):
+ global s
+ assert s.count(a)==1,(a[:100],s.count(a))
+ s=s.replace(a,b)
+helper="""// Visual preview tracks only public slot indices; no card values or rule mutation.
+function cardPreview(){
+ let owner=null,turn=-1,target=-1,last=null,values=new Map();
+ const matches=(o,s,q)=>owner===o&&turn===s&&target===q;
+ return {
+  matches,
+  step(o,s,q,selected,now,reduced=false){
+   let changed=false;
+   if(!matches(o,s,q)){changed=values.size>0;values.clear();owner=o;turn=s;target=q;last=null;}
+   const dt=last===null?16:clamp(now-last,0,100);last=now;
+   if(selected>=0&&!values.has(selected))values.set(selected,0);
+   const alpha=1-Math.exp(-dt/45);
+   for(const [i,old] of values){
+    const goal=i===selected?(reduced?.065:.14):0;
+    let value=reduced?goal:old+(goal-old)*alpha;
+    if(Math.abs(value-goal)<.0005)value=goal;
+    changed||=value!==old;
+    if(value===0&&goal===0)values.delete(i);else values.set(i,value);
+   }
+   return changed;
+  },
+  height(i){return values.get(i)||0;},
+  snapshot(o,s,q){return matches(o,s,q)?new Map(values):new Map();},
+  reset(){owner=null;turn=-1;target=-1;last=null;values.clear();}
+ };
+}
+function pickPreviewCard(point,targets,project,padding){
+ // Prefer stable base hit regions, then the visible raised silhouette.
+ const base=pickCard(point,targets,project,padding);if(base>=0)return base;
+ return pickCard(point,targets.filter(t=>t.displayP).map(t=>({...t,p:t.displayP})),project,padding);
+}
+"""
+sub('function pointerSelection(){',helper+'function pointerSelection(){')
+sub('const api={cardQuad,segmentDistance,polygonDistance,pickCard,pointerSelection}', 'const api={cardQuad,segmentDistance,polygonDistance,pickCard,pickPreviewCard,cardPreview,pointerSelection}')
+sub("let layoutState=null,layoutKey='',layoutBuilds=0,layoutSkips=0;", "const previewMotion=NoirInteraction.cardPreview();let layoutState=null,layoutKey='',layoutBuilds=0,layoutSkips=0;")
+sub("const now=performance.now(),dynamic=!!(flight||deal),key=", "const now=performance.now(),previewTarget=playable()?R.next(state,0):-1,previewChanged=previewMotion.step(state,state.steps,previewTarget,previewTarget>=0?hover:-1,now,!!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches),dynamic=!!(flight||deal||previewChanged),key=")
+sub("if(active&&state.turn===0&&p===R.next(state,0)&&i===hover)pos[1]+=.13;", "if(p===previewTarget)pos[1]+=previewMotion.height(i);")
+sub("targets.push({i,p:slot(p,i,count).p,rot});", "targets.push({i,p:slot(p,i,count).p,rot,displayP:previewMotion.height(i)>0?pos:null});")
+sub("function perform(i){selection.cancel();hover=-1;let p=state.turn,q=R.next(state,p);if(q<0||!Number.isInteger(i)||i<0||i>=state.hands[q].length)return;let before=", "function perform(i){let p=state.turn,q=R.next(state,p);if(q<0||!Number.isInteger(i)||i<0||i>=state.hands[q].length)return;const lifted=p===0?previewMotion.snapshot(state,state.steps,q):new Map();selection.cancel();hover=-1;previewMotion.reset();let before=")
+sub("from=slot(q,i,state.hands[q].length),mateIndex=", "from=slot(q,i,state.hands[q].length),mateIndex=") if False else None
+sub("let a=R.draw(state,i),receive=", "from.p[1]+=lifted.get(i)||0;let a=R.draw(state,i),receive=")
+sub("handPlan:NoirRig.handTransition(before,state.hands,p,q,card,a.out.find(x=>x!==card),slot),", "handPlan:NoirRig.handTransition(before,state.hands,p,q,card,a.out.find(x=>x!==card),slot).map(v=>{if(v.player===q)v.from.p[1]+=lifted.get(before[q].indexOf(v.card))||0;return v;}),")
+sub("return NoirInteraction.pickCard(point(ev),targets,p=>e.project(p),", "return NoirInteraction.pickPreviewCard(point(ev),targets,p=>e.project(p),")
+sub("b.onpointerenter=()=>{hover=i;};b.onpointerleave=()=>hover=-1;", "b.onpointerenter=()=>{if(playable())showHover(i);};b.onpointerleave=()=>{if(hover===i)showHover(-1);};b.onfocus=()=>{if(playable())showHover(i);};b.onblur=()=>{if(hover===i)showHover(-1);};")
+sub("getCardMeshStats:()=>", "getCardPreview:()=>({selected:hover,lift:previewMotion.height(hover)}),getCardMeshStats:()=>")
+p.write_bytes(s.encode());print('card preview candidate',hashlib.sha256(p.read_bytes()).hexdigest())
+
+subprocess.run(["node","-e","const fs=require('node:fs'),assert=require('node:assert/strict');\nconst html=fs.readFileSync(process.argv[1],'utf8');\nconst a=html.indexOf('/* Screen-space card selection'),b=html.indexOf('})(globalThis);',a)+len('})(globalThis);');\nfunction len(s){return s.length}\nconst api=new Function('module',html.slice(a,b)+';return module.exports')({exports:{}});\nconst owner={},other={};\nconst p=api.cardPreview();\nlet last=0,samples=0;\nfor(let i=0;i<60;i++){p.step(owner,1,2,3,i*1000/60);const h=p.height(3);assert(h>=last&&h<=.14);last=h;samples++;}\nassert.equal(last,.14);assert.equal(p.step(owner,1,2,3,1010),false);\np.step(owner,1,2,4,1020);assert(p.height(3)<.14&&p.height(4)>0);\nconst snapshot=p.snapshot(owner,1,2);assert(snapshot.get(3)>0&&snapshot.get(4)>0);\nassert.equal(p.snapshot(other,1,2).size,0);\np.reset();assert.equal(p.height(3),0);assert(snapshot.get(3)>0);\nfor(let i=0;i<90;i++){p.step(owner,2,1,2,i*16);samples++;}\nassert.equal(p.height(2),.14);\nfor(let i=0;i<90;i++){p.step(owner,2,1,-1,1500+i*16);samples++;}\nassert.equal(p.height(2),0);\np.step(owner,3,1,1,4000,true);assert.equal(p.height(1),.065);\np.step(other,3,1,-1,4010,true);assert.equal(p.height(1),0);\n// Equal initial condition; elapsed-time interpolation is refresh-rate independent.\nfunction after(hz){const q=api.cardPreview();q.step(owner,1,2,3,0);for(let i=1;i<=hz*.2;i++)q.step(owner,1,2,3,i*1000/hz);return q.height(3);}\nassert(Math.abs(after(60)-after(120))<1e-12);\nconst project=p=>[100*p[0],100*p[2]-100*p[1]];\nconst targets=[{i:0,p:[0,0,0],rot:0,displayP:[0,.14,0]},{i:1,p:[.6,0,0],rot:0,displayP:null}];\nassert.equal(api.pickPreviewCard([0,0],targets,project,0),0);\nassert.equal(api.pickPreviewCard([0,-50],targets,project,0),0);\nassert.equal(api.pickPreviewCard([60,0],targets,project,0),1);\nassert.equal(api.pickPreviewCard([200,200],targets,project,0),-1);\nassert.match(html,/from\\.p\\[1\\]\\+=lifted\\.get\\(i\\)\\|\\|0/);\nassert.match(html,/v\\.from\\.p\\[1\\]\\+=lifted\\.get\\(before\\[q\\]\\.indexOf\\(v\\.card\\)\\)/);\nassert.match(html,/b\\.onfocus=\\(\\)=>\\{if\\(playable\\(\\)\\)showHover\\(i\\);\\}/);\nconsole.log(JSON.stringify({samples,refreshRates:[60,120],smoothSwitch:true,stableHitRegions:true,raisedHitRegion:true,reducedMotion:true,flightHandoff:true,hiddenData:false}));\n",str(p)],check=True)
