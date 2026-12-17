@@ -284,3 +284,69 @@ sub('name:o.profile,bytes:o.poseScratch?.byteLength||0,uploads:', 'name:o.profil
 p.write_bytes(s.encode());print('GPU pose candidate',hashlib.sha256(p.read_bytes()).hexdigest())
 
 subprocess.run(["node","-e","const fs=require('node:fs'),assert=require('node:assert/strict');\nconst html=fs.readFileSync(process.argv[1],'utf8');\nconst a=html.indexOf('/* Pure articulated part animation.'),b=html.indexOf('/* Screen-space card selection',a);\nconst rig=new Function('module',html.slice(a,b)+';return module.exports')({exports:{}});\nconst s=html.indexOf('globalThis.NoirCharacters=')+'globalThis.NoirCharacters='.length,z=html.indexOf('</script>',s);\nconst models=new Function('return '+html.slice(s,z).trim().replace(/;\\s*$/,''))();\nlet cases=0,values=0,maxError=0,oldBytes=0,paletteBytes=0,parts=0;\nfor(const [name,data] of Object.entries(models)){\n const base=rig.decode(data),palette=new Float32Array(data.parts.length*16);\n let cursor=0;for(const part of data.parts){assert.equal(part.start,cursor);cursor+=part.count;}\n assert.equal(cursor,base.length/8);assert(data.parts.length<=12);\n parts+=data.parts.length;oldBytes+=base.byteLength;paletteBytes+=palette.byteLength;\n for(const mode of ['idle','draw','react','win','loss'])for(let i=0;i<12;i++){\n  const t=i/11,ctx=mode==='idle'?{loopPhase:t}:mode==='draw'||mode==='react'?{yaw:-.4+.8*t,gesture:Math.sin(t*Math.PI)}:null;\n  const expected=rig.motion(data,base,t,mode,name,ctx);\n  assert.equal(rig.motion(data,base,t,mode,name,ctx,null,palette),palette);\n  data.parts.forEach((part,j)=>{\n   const m=palette.subarray(j*16,j*16+16);\n   for(let k=part.start*8;k<(part.start+part.count)*8;k+=8){\n    for(let c=0;c<3;c++){\n     const p=m[c]*base[k]+m[4+c]*base[k+1]+m[8+c]*base[k+2]+m[12+c];\n     const n=m[c]*base[k+3]+m[4+c]*base[k+4]+m[8+c]*base[k+5];\n     for(const [x,y] of [[p,expected[k+c]],[n,expected[k+3+c]]]){const e=Math.abs(x-y);assert(Number.isFinite(e)&&e<1e-6);maxError=Math.max(maxError,e);values++;}\n    }\n   }\n  });cases++;\n }\n}\nconst va=html.indexOf('const VS='),vb=html.indexOf('const FS=',va);\nconst shader=new Function(html.slice(va,vb)+';return RIG_VS')();\nassert.match(shader,/layout\\(location=7\\) in float aPart/);\nassert.match(shader,/uRig\\[12\\]/);\nassert.match(shader,/position=\\(joint\\*vec4\\(aP,1\\.\\)\\)\\.xyz/);\nassert.match(shader,/normal=mat3\\(joint\\)\\*aN/);\nassert.match(html,/if\\(e\\.gl\\)e\\.enableRig\\(o,a\\.parts\\)/);\nassert.match(html,/else if\\(o\\.rigPalette\\)\\{NoirRig\\.motion/);\nconsole.log(JSON.stringify({models:Object.keys(models).length,parts,cases,values,maxError,oldBytes,paletteBytes,paletteReductionPercent:100*(1-paletteBytes/oldBytes)}));\n",str(p)],check=True)
+
+"""Cache immutable room depth, composite dynamic geometry into same shadow map."""
+from pathlib import Path
+import hashlib,sys
+p=Path(sys.argv[1]);raw=p.read_bytes()
+assert hashlib.sha256(raw).hexdigest()=='f31d1a3e0accde70ee577a6ec9bf57faaf787b85fa8f8f70b56d7c4693f72ee9'
+s=raw.decode()
+def sub(a,b):
+ global s
+ assert s.count(a)==1,(a[:100],s.count(a))
+ s=s.replace(a,b)
+helpers="""// One room-only depth map; dynamic casters are always drawn after copying it.
+function shadowStamp(items,light){
+ const stamp=Array.from(light);
+ for(const o of items){
+  if(o.mesh.dynamic||o.sourceMesh?.dynamic)return null;
+  stamp.push(o.hidden||false,o.mat.noShadow||false,o.bend||0,cachedModel(o));
+ }
+ return stamp;
+}
+function sameShadowStamp(a,b){return !!a&&!!b&&a.length===b.length&&a.every((x,i)=>x===b[i]);}
+function renderShadowMap(g,e,pass){
+ const size=e.shadowSize;
+ const full=()=>{g.bindFramebuffer(g.FRAMEBUFFER,e.fbo);g.clear(g.DEPTH_BUFFER_BIT);pass(e.depthProgram,true,e.renderList);};
+ g.viewport(0,0,size,size);
+ if(!e.staticShadowFbo||!e.staticShadowItems?.length){full();return;}
+ const stamp=shadowStamp(e.staticShadowItems,e.light);
+ if(!stamp){full();return;}
+ if(!sameShadowStamp(stamp,e.cachedShadowStamp)){
+  g.bindFramebuffer(g.FRAMEBUFFER,e.staticShadowFbo);g.clear(g.DEPTH_BUFFER_BIT);
+  pass(e.depthProgram,true,e.staticShadowItems);e.cachedShadowStamp=stamp;e.shadowCacheBuilds++;
+ }else e.shadowCacheHits++;
+ try{
+  g.bindFramebuffer(g.READ_FRAMEBUFFER,e.staticShadowFbo);g.bindFramebuffer(g.DRAW_FRAMEBUFFER,e.fbo);
+  g.blitFramebuffer(0,0,size,size,0,0,size,size,g.DEPTH_BUFFER_BIT,g.NEAREST);
+  if(!e.shadowBlitVerified){if(g.getError()!==g.NO_ERROR)throw Error('static depth blit rejected');e.shadowBlitVerified=true;}
+ }catch(err){
+  e.shadowCacheError=String(err);g.bindFramebuffer(g.FRAMEBUFFER,e.fbo);
+  g.deleteFramebuffer(e.staticShadowFbo);g.deleteTexture(e.staticShadowDepth);e.staticShadowFbo=null;e.staticShadowDepth=null;full();return;
+ }
+ g.bindFramebuffer(g.FRAMEBUFFER,e.fbo);
+ pass(e.depthProgram,true,e.movingShadowItems);
+}
+"""
+sub('class Engine{stepBudget',helpers+'class Engine{stepBudget')
+sub('this.staticBatches=batches;this.batchedObjects=batched;', """this.staticBatches=batches;this.batchedObjects=batched;
+ this.staticShadowSet=new Set([...batches,...this.items.filter(o=>!batched.has(o)&&!dynamic.has(o)&&!o.hidden&&!o.bend)]);
+ this.shadowCacheBuilds=0;this.shadowCacheHits=0;this.cachedShadowStamp=null;this.shadowBlitVerified=false;
+ if(this.shadowOK&&this.staticShadowSet.size){
+  const tex=g.createTexture(),fbo=g.createFramebuffer();
+  if(tex&&fbo){
+   g.bindTexture(g.TEXTURE_2D,tex);g.texImage2D(g.TEXTURE_2D,0,g.DEPTH_COMPONENT24,this.shadowSize,this.shadowSize,0,g.DEPTH_COMPONENT,g.UNSIGNED_INT,null);
+   g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MIN_FILTER,g.NEAREST);g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MAG_FILTER,g.NEAREST);
+   g.bindFramebuffer(g.FRAMEBUFFER,fbo);g.framebufferTexture2D(g.FRAMEBUFFER,g.DEPTH_ATTACHMENT,g.TEXTURE_2D,tex,0);g.drawBuffers([g.NONE]);g.readBuffer(g.NONE);
+   if(g.checkFramebufferStatus(g.FRAMEBUFFER)===g.FRAMEBUFFER_COMPLETE){this.staticShadowFbo=fbo;this.staticShadowDepth=tex;}
+  }
+  g.bindFramebuffer(g.FRAMEBUFFER,null);g.bindTexture(g.TEXTURE_2D,null);
+  if(!this.staticShadowFbo){if(fbo)g.deleteFramebuffer(fbo);if(tex)g.deleteTexture(tex);}
+ }""")
+sub('this.renderItemCount=this.items.length;}let pass=(p,depth)=>{', """this.renderItemCount=this.items.length;this.staticShadowItems=this.renderList.filter(o=>this.staticShadowSet?.has(o));this.movingShadowItems=this.renderList.filter(o=>!this.staticShadowSet?.has(o));}let pass=(p,depth,items=this.renderList)=>{""")
+sub('for(let o of this.renderList){if(o.hidden||depth&&o.mat.noShadow)continue;', 'for(let o of items){if(o.hidden||depth&&o.mat.noShadow)continue;')
+sub('g.bindFramebuffer(g.FRAMEBUFFER,this.fbo);g.viewport(0,0,1024,1024);g.clear(g.DEPTH_BUFFER_BIT);pass(this.depthProgram,true);', 'renderShadowMap(g,this,pass);')
+sub('shadowActive:e.gl?!!e.shadowActive:false,','shadowActive:e.gl?!!e.shadowActive:false,shadowCacheBuilds:e.shadowCacheBuilds??null,shadowCacheHits:e.shadowCacheHits??null,shadowCacheReady:!!e.staticShadowFbo,shadowCacheError:e.shadowCacheError??null,')
+p.write_bytes(s.encode());print('static shadow cache candidate',hashlib.sha256(p.read_bytes()).hexdigest())
+
+subprocess.run(["node","-e","const fs=require('node:fs'),assert=require('node:assert/strict');\nconst html=fs.readFileSync(process.argv[1],'utf8');\nconst a=html.indexOf('function shadowStamp('),b=html.indexOf('class Engine{',a);\nconst render=new Function('cachedModel',html.slice(a,b)+';return renderShadowMap')(o=>o.matrix);\nconst mk=(depth)=>({depth:new Float32Array(depth),matrix:{},mesh:{},mat:{}});\nconst staticItems=[mk([.2,1,.5,1]),mk([1,.3,.4,.9])],moving=[mk([.1,.6,1,.8])];\nconst fbo=()=>({pixels:new Float32Array(4)});\nlet target,source,blits=0,fail=false,passes=[];\nconst g={FRAMEBUFFER:1,READ_FRAMEBUFFER:2,DRAW_FRAMEBUFFER:3,DEPTH_BUFFER_BIT:4,NEAREST:5,NO_ERROR:0,\n viewport(){},bindFramebuffer(type,f){if(type===1||type===3)target=f;if(type===1||type===2)source=f;},\n clear(){target.pixels.fill(1);},blitFramebuffer(){target.pixels.set(source.pixels);blits++;},getError(){return fail?1282:0;},deleteFramebuffer(){},deleteTexture(){}};\nconst e={shadowSize:2,fbo:fbo(),staticShadowFbo:fbo(),staticShadowDepth:{},staticShadowItems:staticItems,movingShadowItems:moving,renderList:[...staticItems,...moving],light:[1,0,0,1],shadowCacheBuilds:0,shadowCacheHits:0};\nfunction pass(p,depth,items){passes.push(items.length);for(const o of items){if(o.hidden||o.mat.noShadow)continue;for(let i=0;i<4;i++)target.pixels[i]=Math.min(target.pixels[i],o.depth[i]);}}\nfunction oracle(){return Array.from({length:4},(_,i)=>Math.min(1,...e.renderList.filter(o=>!o.hidden&&!o.mat.noShadow).map(o=>o.depth[i])));}\nfunction tick(){render(g,e,pass);assert.deepEqual(Array.from(e.fbo.pixels),oracle());}\ntick();assert.deepEqual(passes,[2,1]);assert.equal(e.shadowCacheBuilds,1);\nfor(let i=0;i<1000;i++){moving[0].depth[i%4]=(i%101)/100;tick();}\nassert.equal(e.shadowCacheHits,1000);assert.equal(e.shadowCacheBuilds,1);\nstaticItems[0].hidden=true;tick();assert.equal(e.shadowCacheBuilds,2);\nstaticItems[0].hidden=false;staticItems[1].matrix={};staticItems[1].depth[0]=.02;tick();assert.equal(e.shadowCacheBuilds,3);\ne.light[0]=2;tick();assert.equal(e.shadowCacheBuilds,4);\nstaticItems[0].mesh.dynamic=true;tick();assert.equal(passes.at(-1),3);staticItems[0].mesh.dynamic=false;\ne.shadowBlitVerified=false;fail=true;tick();assert.equal(e.staticShadowFbo,null);assert.equal(passes.at(-1),3);\ntick();assert.equal(passes.at(-1),3);\nassert.match(html,/staticShadowItems=this.renderList.filter/);\nassert.match(html,/renderShadowMap\\(g,this,pass\\)/);\nconsole.log(JSON.stringify({movingFrames:1000,cacheHits:1000,invalidations:3,blitFailureFallback:true,depthMismatch:0,actualGPU:false}));\n",str(p)],check=True)
